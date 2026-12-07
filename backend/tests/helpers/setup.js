@@ -61,6 +61,7 @@ const CLEANUP_TABLES = [
     'push_subscriptions',
     'import_jobs',
     'webhook_deliveries',
+    'daily_reports',
     'webhooks',
     'billing_events',
     'billing_accounts',

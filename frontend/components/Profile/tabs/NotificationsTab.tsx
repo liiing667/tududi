@@ -15,6 +15,7 @@ import { getCsrfToken } from '../../../utils/csrfService';
 import PushDeviceCard from './PushDeviceCard';
 import AppriseCard from './AppriseCard';
 import WebhooksCard from './WebhooksCard';
+import DailyReportsCard from './DailyReportsCard';
 import { PushState, countPushDevices } from '../../../utils/pushService';
 
 interface NotificationsTabProps {
@@ -586,6 +587,8 @@ const NotificationsTab: React.FC<NotificationsTabProps> = ({
                     {testResult.text}
                 </p>
             )}
+
+            <DailyReportsCard />
 
             <WebhooksCard />
 

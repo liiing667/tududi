@@ -14,6 +14,8 @@ export interface Webhook {
     summary_hour: number;
     enabled: boolean;
     disabled_reason: string | null;
+    disabled_at?: string | null;
+    disabled_failure_count?: number | null;
     failure_count: number;
     last_delivery_at: string | null;
     last_delivery_status: 'delivered' | 'failed' | null;
@@ -33,11 +35,16 @@ export interface WebhookDelivery {
     uid: string;
     event: string;
     status: 'pending' | 'sending' | 'delivered' | 'failed';
+    event_key?: string;
+    report_id?: number | null;
+    accepted_attempts?: number;
     attempts: number;
     response_status: number | null;
     error: string | null;
     created_at: string;
     delivered_at: string | null;
+    confirmed_at?: string | null;
+    next_attempt_at?: string | null;
 }
 
 export const WEBHOOK_EVENT_GROUPS: { key: string; events: string[] }[] = [
@@ -139,4 +146,11 @@ export const listWebhookDeliveries = (uid: string) =>
         `webhooks/${uid}/deliveries`,
         'GET',
         'Could not load deliveries'
+    );
+
+export const retryWebhookDelivery = (webhookUid: string, deliveryUid: string) =>
+    send<WebhookDelivery>(
+        `webhooks/${webhookUid}/deliveries/${deliveryUid}/retry`,
+        'POST',
+        'Could not recover the delivery'
     );

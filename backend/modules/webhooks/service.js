@@ -97,6 +97,8 @@ function serialize(webhook, { secret } = {}) {
         summary_hour: webhook.summary_hour,
         enabled: webhook.enabled,
         disabled_reason: webhook.disabled_reason,
+        disabled_at: webhook.disabled_at || null,
+        disabled_failure_count: webhook.disabled_failure_count ?? null,
         failure_count: webhook.failure_count,
         last_delivery_at: webhook.last_delivery_at,
         last_delivery_status: webhook.last_delivery_status,
@@ -172,6 +174,8 @@ async function update(userId, webhookUid, body = {}) {
         if (changes.enabled) {
             changes.failure_count = 0;
             changes.disabled_reason = null;
+            changes.disabled_at = null;
+            changes.disabled_failure_count = null;
         }
     }
 
@@ -207,11 +211,42 @@ async function deliveries(userId, webhookUid) {
         event: row.event,
         status: row.status,
         attempts: row.attempts,
+        event_key: row.event_key || row.uid,
+        report_id: row.report_id || null,
+        accepted_attempts: row.accepted_attempts || 0,
         response_status: row.response_status,
         error: row.error,
         created_at: row.created_at,
         delivered_at: row.delivered_at,
+        confirmed_at: row.confirmed_at || row.delivered_at,
+        next_attempt_at: row.next_attempt_at,
     }));
+}
+
+async function retryDelivery(userId, webhookUid, deliveryUid) {
+    const webhook = await findOwned(userId, webhookUid);
+    const delivery = await WebhookDelivery.findOne({
+        where: { uid: String(deliveryUid || ''), webhook_id: webhook.id },
+    });
+    if (!delivery) throw new NotFoundError('Delivery not found');
+
+    const result = await dispatcher.retryDelivery(delivery.id);
+    if (!result) throw new NotFoundError('Delivery not found');
+
+    return {
+        uid: result.uid,
+        event_key: result.event_key || result.uid,
+        event: result.event,
+        status: result.status,
+        attempts: result.attempts,
+        accepted_attempts: result.accepted_attempts || 0,
+        response_status: result.response_status,
+        error: result.error,
+        created_at: result.created_at,
+        delivered_at: result.delivered_at,
+        confirmed_at: result.confirmed_at || result.delivered_at,
+        next_attempt_at: result.next_attempt_at,
+    };
 }
 
 // Sends a test event straight away and reports what the receiver said.
@@ -247,5 +282,6 @@ module.exports = {
     rotateSecret,
     deliveries,
     sendTest,
+    retryDelivery,
     MAX_WEBHOOKS,
 };

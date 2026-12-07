@@ -9,6 +9,8 @@ A webhook is an address tududi POSTs JSON to when something happens: a reminder 
 3. Copy the signing secret that appears. It is shown once; **New secret** makes another.
 4. Press **Test**. The card shows whether the receiver accepted the message, and **History** lists the last 20 deliveries.
 
+The **Daily report records** card above Webhooks separates report assembly from endpoint delivery. It shows the last 14 local dates as **Not generated**, **Generation failed**, **Pending delivery**, or **Confirmed**. Use **Fix & resend** after repairing an assembly failure, **Recover missed sends** for a local date, or **Recover delivery** on one endpoint row. Each recipient is accounted independently.
+
 On tududi Cloud, webhooks are part of the paid plan and not of the free trial.
 
 ## Events
@@ -56,7 +58,7 @@ The reminder and alert events follow the same notifications as the in-app bell: 
 }
 ```
 
-`text` and `content` carry the same readable message, so a Slack (`text`) or Discord (`content`) incoming webhook shows it without anything in between. Notification events put the notification under `data.notification` next to its own fields (`taskUid`, `taskName` and so on). `daily_summary` sends `data.date`, `data.timezone`, `data.overdue`, `data.due_today` and `data.in_progress`, each a list of tasks in the shape above.
+`text` and `content` carry the same readable message, so a Slack (`text`) or Discord (`content`) incoming webhook shows it without anything in between. Notification events put the notification under `data.notification` next to its own fields (`taskUid`, `taskName` and so on). `daily_summary` sends `data.date`, `data.timezone`, `data.overdue`, `data.due_today` and `data.in_progress`, each a list of tasks in the shape above. For a daily report, the envelope `id` and `data.event_id` are the immutable `daily_reports.uid` for that user/local date. Automatic retries and manual recovery reuse that identity and the frozen report body; each webhook receives its own delivery row.
 
 ## Verifying a request
 
@@ -65,7 +67,8 @@ Every request has these headers:
 | Header | Value |
 |---|---|
 | `X-Tududi-Event` | The event name |
-| `X-Tududi-Delivery` | The payload `id`; the same on every retry |
+| `X-Tududi-Event-Id` | Stable logical event identity; for daily reports this is the report UID and stays unchanged across retries/recovery |
+| `X-Tududi-Delivery` | The per-delivery row UID used for tracing |
 | `X-Tududi-Timestamp` | Unix seconds when this attempt was sent |
 | `X-Tududi-Signature` | `sha256=` + hex HMAC-SHA256 of `<timestamp>.<raw body>` with the secret |
 
@@ -90,9 +93,11 @@ function verify(req, rawBody, secret) {
 
 ## Delivery and retries
 
-- Events are queued in `webhook_deliveries` and sent right away. A 2xx answer counts as delivered.
+- Events are queued in `webhook_deliveries` and sent right away. A 2xx answer is committed with the delivery receipt and endpoint outcome in one transaction; only then does the row become `delivered`/confirmed.
 - A timeout, network error, 5xx, 408 or 429 is retried after 1, 5, 30 and 120 minutes (5 attempts). Any other 4xx fails at once.
-- After 10 deliveries in a row fail, the webhook turns itself off and the card says so. Turning it back on clears the count.
+- Daily report assembly is recorded in `daily_reports` before any delivery is queued. A failed assembly does not advance a webhook's `last_summary_on` schedule cursor, so repairing the builder and recovering the stored report creates the missing deliveries.
+- Delivery recovery from History or Daily report records resets a terminal failed/interrupted row and replays the same frozen payload and `X-Tududi-Event-Id`. Receivers should deduplicate by event identity because an accepted response whose receipt commit failed may be replayed.
+- After 10 terminal delivery failures for one endpoint, the webhook turns itself off and stores `disabled_reason`, `disabled_at` and `disabled_failure_count`. Outcome counters are updated with a row lock, so concurrent receipts for one endpoint cannot lose the threshold update. Other webhooks have independent counters and continue delivery. Turning an endpoint back on clears the live streak and disable evidence.
 - Delivered and failed rows are kept for 7 days.
 
 ## Security
@@ -111,6 +116,11 @@ function verify(req, rawBody, secret) {
 | `POST` | `/api/webhooks/:uid/secret` | Make a new secret; returns it once |
 | `POST` | `/api/webhooks/:uid/test` | Send a `test` event now and report the answer |
 | `GET` | `/api/webhooks/:uid/deliveries` | The last 20 deliveries |
+| `POST` | `/api/webhooks/:uid/deliveries/:deliveryUid/retry` | Recover one delivery with its frozen event identity |
+| `GET` | `/api/daily-reports?days=14` | Local-date report timeline with per-endpoint states |
+| `GET` | `/api/daily-reports/:uid` | One stored report and recipient/delivery details |
+| `POST` | `/api/daily-reports/:uid/recover` | Reassemble if needed and recover the report, optionally `{ "webhook_uids": [...] }` |
+| `POST` | `/api/daily-reports/recover-date` | Create/recover `{ "date": "YYYY-MM-DD" }` in the user's timezone |
 
 ## Code
 
@@ -118,5 +128,8 @@ function verify(req, rawBody, secret) {
 - `backend/modules/webhooks/dispatcher.js`: queueing, signing, sending, retries (`processDue`, every minute)
 - `backend/modules/webhooks/taskEvents.js`: Task model hooks for the task change events
 - `backend/modules/webhooks/summary.js`: the daily summary (`sendDueSummaries`, every 5 minutes)
+- `backend/modules/daily-reports/dailyReportService.js`: assembly ledger, local-date timeline and per-endpoint recovery
+- `backend/models/daily_report.js`: one assembled report per user/local date with stable UID
 - `backend/models/notification.js`: hands each notification to the dispatcher
 - `frontend/components/Profile/tabs/WebhooksCard.tsx`: the settings card
+- `frontend/components/Profile/tabs/DailyReportsCard.tsx`: report states, event identities and recovery actions

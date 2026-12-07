@@ -20,6 +20,20 @@ module.exports = (sequelize) => {
                 unique: true,
                 defaultValue: uid,
             },
+            // Stable logical event identity. Ordinary events use the delivery
+            // uid; a daily report uses the immutable DailyReport.uid so every
+            // automatic retry and manual recovery sends the same event id.
+            event_key: {
+                type: DataTypes.STRING(32),
+                allowNull: true,
+            },
+            report_id: {
+                type: DataTypes.INTEGER,
+                allowNull: true,
+                references: { model: 'daily_reports', key: 'id' },
+                onUpdate: 'CASCADE',
+                onDelete: 'CASCADE',
+            },
             webhook_id: {
                 type: DataTypes.INTEGER,
                 allowNull: false,
@@ -59,6 +73,18 @@ module.exports = (sequelize) => {
                 type: DataTypes.DATE,
                 allowNull: true,
             },
+            // Set only after the receiver success and the delivery/receipt
+            // ledger commit in the same database transaction.
+            confirmed_at: {
+                type: DataTypes.DATE,
+                allowNull: true,
+            },
+            // Number of receiver acceptances whose receipt was durably recorded.
+            accepted_attempts: {
+                type: DataTypes.INTEGER,
+                allowNull: false,
+                defaultValue: 0,
+            },
         },
         {
             tableName: 'webhook_deliveries',
@@ -70,6 +96,19 @@ module.exports = (sequelize) => {
                 {
                     fields: ['webhook_id', 'created_at'],
                     name: 'webhook_deliveries_webhook_created',
+                },
+                {
+                    fields: ['event_key'],
+                    name: 'webhook_deliveries_event_key',
+                },
+                {
+                    fields: ['report_id'],
+                    name: 'webhook_deliveries_report_id',
+                },
+                {
+                    fields: ['webhook_id', 'report_id'],
+                    name: 'webhook_deliveries_webhook_report_unique',
+                    unique: true,
                 },
             ],
         }

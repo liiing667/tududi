@@ -31,6 +31,9 @@ const controller = {
     deliveries: handle((userId, req) =>
         service.deliveries(userId, req.params.uid)
     ),
+    retryDelivery: handle((userId, req) =>
+        service.retryDelivery(userId, req.params.uid, req.params.deliveryUid)
+    ),
     test: handle((userId, req) => service.sendTest(userId, req.params.uid)),
 };
 

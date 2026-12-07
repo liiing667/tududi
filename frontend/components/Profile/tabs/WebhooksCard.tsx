@@ -10,6 +10,7 @@ import {
     listWebhookDeliveries,
     listWebhooks,
     rotateWebhookSecret,
+    retryWebhookDelivery,
     testWebhook,
     updateWebhook,
 } from '../../../utils/webhooksService';
@@ -284,12 +285,40 @@ const DeliveryList: React.FC<{ uid: string }> = ({ uid }) => {
     const { t } = useTranslation();
     const [rows, setRows] = React.useState<WebhookDelivery[] | null>(null);
     const [failed, setFailed] = React.useState(false);
+    const [retryingUid, setRetryingUid] = React.useState<string | null>(null);
+    const [actionError, setActionError] = React.useState<string | null>(null);
+
+    const load = React.useCallback(async () => {
+        try {
+            const data = await listWebhookDeliveries(uid);
+            setRows(data);
+            setFailed(false);
+        } catch {
+            setFailed(true);
+        }
+    }, [uid]);
 
     React.useEffect(() => {
-        listWebhookDeliveries(uid)
-            .then(setRows)
-            .catch(() => setFailed(true));
-    }, [uid]);
+        load();
+    }, [load]);
+
+    const handleRetry = async (row: WebhookDelivery) => {
+        setRetryingUid(row.uid);
+        setActionError(null);
+        try {
+            const result = await retryWebhookDelivery(uid, row.uid);
+            if (result.status === 'failed') {
+                throw new Error(
+                    result.error || 'The receiver did not accept the delivery.'
+                );
+            }
+            await load();
+        } catch (error) {
+            setActionError((error as Error).message);
+        } finally {
+            setRetryingUid(null);
+        }
+    };
 
     if (failed) {
         return (
@@ -301,6 +330,7 @@ const DeliveryList: React.FC<{ uid: string }> = ({ uid }) => {
             </p>
         );
     }
+
     if (!rows) return null;
     if (rows.length === 0) {
         return (
@@ -310,48 +340,106 @@ const DeliveryList: React.FC<{ uid: string }> = ({ uid }) => {
         );
     }
     return (
-        <ul className="mt-2 space-y-1 text-xs">
-            {rows.map((row) => (
-                <li
-                    key={row.uid}
-                    className="flex items-center justify-between gap-3 text-gray-600 dark:text-gray-400"
+        <div className="mt-2" data-testid="delivery-details">
+            {actionError && (
+                <p
+                    role="alert"
+                    className="mb-2 text-xs text-red-700 dark:text-red-400"
                 >
-                    <span className="truncate">
-                        {eventLabel(t, row.event)}
-                        <span className="ml-2 text-gray-400">
-                            {new Date(row.created_at).toLocaleString()}
-                        </span>
-                    </span>
-                    <span
-                        className={
-                            row.status === 'delivered'
-                                ? 'text-green-700 dark:text-green-400'
-                                : row.status === 'failed'
-                                  ? 'text-red-700 dark:text-red-400'
-                                  : 'text-gray-500'
-                        }
+                    {actionError}
+                </p>
+            )}
+            <ul className="space-y-2 text-xs">
+                {rows.map((row) => (
+                    <li
+                        key={row.uid}
+                        className="rounded border border-gray-200 dark:border-gray-700 p-2 text-gray-600 dark:text-gray-400"
+                        data-testid="delivery-row"
                     >
-                        {row.status === 'delivered'
-                            ? t(
-                                  'notifications.webhooks.status.delivered',
-                                  'Delivered'
-                              )
-                            : row.status === 'failed'
-                              ? t(
-                                    'notifications.webhooks.status.failed',
-                                    'Failed ({{error}})',
-                                    {
-                                        error: row.error || '',
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                            <div className="min-w-0">
+                                <p className="font-medium text-gray-800 dark:text-gray-200">
+                                    {eventLabel(t, row.event)}
+                                    <span className="ml-2 font-normal text-gray-400">
+                                        {new Date(
+                                            row.created_at
+                                        ).toLocaleString()}
+                                    </span>
+                                </p>
+                                <p className="mt-0.5 break-all font-mono text-[10px] text-gray-500 dark:text-gray-400">
+                                    {t(
+                                        'notifications.webhooks.eventIdentity',
+                                        'Event ID'
+                                    )}
+                                    : {row.event_key || row.uid}
+                                </p>
+                                <p className="mt-0.5">
+                                    {t(
+                                        'notifications.webhooks.attempts',
+                                        'Attempts'
+                                    )}
+                                    : {row.attempts}
+                                    {typeof row.accepted_attempts ===
+                                        'number' &&
+                                        ` · ${t('notifications.webhooks.receipts', 'Receipts')}: ${row.accepted_attempts}`}
+                                </p>
+                            </div>
+                            <div className="flex items-center gap-2">
+                                <span
+                                    data-testid="delivery-status"
+                                    className={
+                                        row.status === 'delivered'
+                                            ? 'text-green-700 dark:text-green-400'
+                                            : row.status === 'failed'
+                                              ? 'text-red-700 dark:text-red-400'
+                                              : 'text-gray-500'
                                     }
-                                )
-                              : t(
-                                    'notifications.webhooks.status.pending',
-                                    'Waiting to retry'
+                                >
+                                    {row.status === 'delivered'
+                                        ? t(
+                                              'notifications.webhooks.status.delivered',
+                                              'Delivered'
+                                          )
+                                        : row.status === 'failed'
+                                          ? t(
+                                                'notifications.webhooks.status.failed',
+                                                'Failed ({{error}})',
+                                                {
+                                                    error: row.error || '',
+                                                }
+                                            )
+                                          : row.status === 'sending'
+                                            ? t(
+                                                  'notifications.webhooks.status.sending',
+                                                  'Sending'
+                                              )
+                                            : t(
+                                                  'notifications.webhooks.status.pending',
+                                                  'Waiting to retry'
+                                              )}
+                                </span>
+                                {row.status !== 'delivered' && (
+                                    <button
+                                        type="button"
+                                        className={smallButton}
+                                        disabled={retryingUid === row.uid}
+                                        onClick={() => handleRetry(row)}
+                                        data-testid="retry-delivery-from-history"
+                                    >
+                                        {retryingUid === row.uid
+                                            ? t('common.loading', 'Loading...')
+                                            : t(
+                                                  'notifications.webhooks.retryDelivery',
+                                                  'Recover'
+                                              )}
+                                    </button>
                                 )}
-                    </span>
-                </li>
-            ))}
-        </ul>
+                            </div>
+                        </div>
+                    </li>
+                ))}
+            </ul>
+        </div>
     );
 };
 

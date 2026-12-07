@@ -446,6 +446,7 @@ const peopleModule = require('./modules/people');
 const membersModule = require('./modules/members');
 const templatesModule = require('./modules/templates');
 const reportsModule = require('./modules/reports');
+const dailyReportsModule = require('./modules/daily-reports');
 const everyoneModule = require('./modules/everyone');
 const roadmapModule = require('./modules/roadmap');
 const groupsModule = require('./modules/groups');
@@ -587,6 +588,7 @@ const registerApiRoutes = (basePath) => {
     app.use(basePath, pushModule.routes);
     app.use(basePath, appriseModule.routes);
     app.use(basePath, webhooksModule.routes);
+    app.use(basePath, dailyReportsModule.routes);
     app.use(basePath, spreadsheetsModule.routes);
     app.use(basePath, mfaModule.routes);
 };

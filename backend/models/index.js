@@ -65,6 +65,7 @@ const Feedback = require('./feedback')(sequelize);
 const PushSubscription = require('./push_subscription')(sequelize);
 const Webhook = require('./webhook')(sequelize);
 const WebhookDelivery = require('./webhook_delivery')(sequelize);
+const DailyReport = require('./daily_report')(sequelize);
 const ImportJob = require('./import_job')(sequelize);
 const UserMfa = require('./user_mfa')(sequelize);
 const UserRecoveryCode = require('./user_recovery_code')(sequelize);
@@ -84,6 +85,8 @@ User.hasMany(PushSubscription, {
 PushSubscription.belongsTo(User, { foreignKey: 'user_id', as: 'User' });
 User.hasMany(Webhook, { foreignKey: 'user_id', as: 'Webhooks' });
 Webhook.belongsTo(User, { foreignKey: 'user_id', as: 'User' });
+User.hasMany(DailyReport, { foreignKey: 'user_id', as: 'DailyReports' });
+DailyReport.belongsTo(User, { foreignKey: 'user_id', as: 'User' });
 User.hasOne(UserMfa, { foreignKey: 'user_id', as: 'Mfa' });
 UserMfa.belongsTo(User, { foreignKey: 'user_id', as: 'User' });
 User.hasMany(UserRecoveryCode, {
@@ -97,6 +100,15 @@ Webhook.hasMany(WebhookDelivery, {
     onDelete: 'CASCADE',
 });
 WebhookDelivery.belongsTo(Webhook, { foreignKey: 'webhook_id', as: 'Webhook' });
+DailyReport.hasMany(WebhookDelivery, {
+    foreignKey: 'report_id',
+    as: 'Deliveries',
+    onDelete: 'CASCADE',
+});
+WebhookDelivery.belongsTo(DailyReport, {
+    foreignKey: 'report_id',
+    as: 'DailyReport',
+});
 User.hasMany(ImportJob, { foreignKey: 'user_id', as: 'ImportJobs' });
 ImportJob.belongsTo(User, { foreignKey: 'user_id', as: 'User' });
 
@@ -686,6 +698,7 @@ module.exports = {
     PushSubscription,
     Webhook,
     WebhookDelivery,
+    DailyReport,
     ImportJob,
     UserMfa,
     UserRecoveryCode,

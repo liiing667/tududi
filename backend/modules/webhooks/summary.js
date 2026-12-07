@@ -2,13 +2,11 @@
 
 const moment = require('moment-timezone');
 const { Op } = require('sequelize');
-const { Webhook, User, Task } = require('../../models');
+const { Task } = require('../../models');
 const {
     getSafeTimezone,
     getDayBoundsInUTC,
 } = require('../../utils/timezone-utils');
-const { logError } = require('../../services/logService');
-const dispatcher = require('./dispatcher');
 const { taskPayload } = require('./taskEvents');
 
 const MAX_PER_SECTION = 50;
@@ -37,9 +35,9 @@ async function findTasks(userId, where) {
 
 // Today's open work for one user, in their timezone: what is overdue, what
 // is due today and what is in progress.
-async function buildSummary(user, now = new Date()) {
+async function buildSummary(user, now = new Date(), options = {}) {
     const timezone = getSafeTimezone(user.timezone);
-    const date = moment.tz(now, timezone).format('YYYY-MM-DD');
+    const date = options.date || moment.tz(now, timezone).format('YYYY-MM-DD');
     const { start, end } = getDayBoundsInUTC(date, timezone);
 
     const [overdue, dueToday, inProgress] = await Promise.all([
@@ -71,53 +69,14 @@ async function buildSummary(user, now = new Date()) {
     return { text: lines.join('\n'), data };
 }
 
-// Runs every few minutes from the task scheduler. Each webhook that wants
-// the daily summary gets it once per local day, during its summary hour.
+// Runs every few minutes from the task scheduler. The daily-report ledger
+// separates assembly from per-endpoint delivery and advances the schedule
+// cursor only after a report and delivery rows are durably queued.
 async function sendDueSummaries({ now = new Date() } = {}) {
-    const hooks = await Webhook.findAll({
-        where: { enabled: true },
-        attributes: [
-            'id',
-            'user_id',
-            'events',
-            'summary_hour',
-            'last_summary_on',
-        ],
-        include: [
-            {
-                model: User,
-                as: 'User',
-                attributes: ['id', 'timezone'],
-            },
-        ],
-    });
-
-    let sent = 0;
-    for (const hook of hooks) {
-        if (!Array.isArray(hook.events)) continue;
-        if (!hook.events.includes('daily_summary')) continue;
-        if (!hook.User) continue;
-
-        const local = moment.tz(now, getSafeTimezone(hook.User.timezone));
-        const today = local.format('YYYY-MM-DD');
-        if (local.hour() !== hook.summary_hour) continue;
-        if (hook.last_summary_on === today) continue;
-
-        try {
-            // Mark first, so a failure is not retried every few minutes.
-            await hook.update({ last_summary_on: today });
-            const summary = await buildSummary(hook.User, now);
-            const queued = await dispatcher.emit(
-                hook.user_id,
-                'daily_summary',
-                { ...summary, webhookIds: [hook.id] }
-            );
-            sent += queued.length;
-        } catch (error) {
-            logError(`Failed to send webhook summary ${hook.id}:`, error);
-        }
-    }
-    return { summariesQueued: sent };
+    const {
+        processScheduledSummaries,
+    } = require('../daily-reports/dailyReportService');
+    return processScheduledSummaries({ now });
 }
 
 module.exports = { buildSummary, sendDueSummaries };

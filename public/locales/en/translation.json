@@ -45,7 +45,8 @@
     "hideSearch": "Collapse search panel",
     "showSearch": "Show search input",
     "beta": "beta",
-    "comingSoon": "Coming Soon"
+    "comingSoon": "Coming Soon",
+    "hideDetails": "Hide details"
   },
   "sidebar": {
     "dashboard": "Dashboard",
@@ -2933,7 +2934,8 @@
       "status": {
         "delivered": "Delivered",
         "failed": "Failed ({{error}})",
-        "pending": "Waiting to retry"
+        "pending": "Waiting to retry",
+        "sending": "Sending"
       },
       "testSent": "{{name}} accepted the test message.",
       "disabledFailures": "Turned off after too many failed deliveries. Check the address, then turn it back on.",
@@ -2954,7 +2956,50 @@
       "newSecret": "New secret",
       "history": "History",
       "confirmDelete": "Delete it?",
-      "delete": "Delete"
+      "delete": "Delete",
+      "eventIdentity": "Event ID",
+      "attempts": "Attempts",
+      "receipts": "Receipts",
+      "retryDelivery": "Recover delivery"
+    },
+    "dailyReports": {
+      "title": "Daily report records",
+      "description": "Assembly and delivery are separate ledgers. Recover a missed local-date report or one endpoint without changing its stable event identity.",
+      "state": {
+        "notGenerated": "Not generated",
+        "generationFailed": "Generation failed",
+        "pendingDelivery": "Pending delivery",
+        "confirmed": "Confirmed"
+      },
+      "legendNotGenerated": "Not generated",
+      "legendPending": "Pending delivery",
+      "legendConfirmed": "Confirmed",
+      "eventIdentity": "Event ID",
+      "notCreatedYet": "created on recovery",
+      "assemblyFailed": "Assembly failed",
+      "generateAndSend": "Fix & resend",
+      "recoverMissed": "Recover missed sends",
+      "details": "Delivery details",
+      "noRecipients": "No daily-summary endpoint is configured for this date.",
+      "confirmedOf": "confirmed",
+      "recovered": "Daily report recovery finished.",
+      "generated": "Daily report generated and queued.",
+      "recipientQueued": "Endpoint recovery finished.",
+      "deliveryRecovered": "Delivery recovered with the same event identity.",
+      "endpointReenabled": "Endpoint turned back on; consecutive-failure basis cleared.",
+      "recipient": {
+        "confirmed": "Confirmed",
+        "failed": "Failed",
+        "sending": "Sending",
+        "missing": "Not queued",
+        "pending": "Waiting"
+      },
+      "attempts": "Attempts",
+      "receiptsRecorded": "Receipts recorded",
+      "disabledBasis": "Auto-disabled after {{count}} consecutive failures{{at}}.",
+      "reenable": "Re-enable endpoint",
+      "retryDelivery": "Recover delivery",
+      "queueRecipient": "Queue this endpoint"
     }
   },
   "aiAssistant": {

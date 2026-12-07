@@ -27,6 +27,12 @@ router.post(
 );
 router.get('/webhooks/:uid/deliveries', controller.deliveries);
 router.post(
+    '/webhooks/:uid/deliveries/:deliveryUid/retry',
+    createResourceLimiter,
+    webhooksFeature,
+    controller.retryDelivery
+);
+router.post(
     '/webhooks/:uid/test',
     createResourceLimiter,
     webhooksFeature,

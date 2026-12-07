@@ -69,6 +69,17 @@ module.exports = (sequelize) => {
                 type: DataTypes.STRING(32),
                 allowNull: true,
             },
+            // When automatic disabling happened. Keeping this and the streak
+            // that crossed the threshold preserves the evidence even if a late
+            // in-flight receipt resets the live consecutive-failure counter.
+            disabled_at: {
+                type: DataTypes.DATE,
+                allowNull: true,
+            },
+            disabled_failure_count: {
+                type: DataTypes.INTEGER,
+                allowNull: true,
+            },
             last_delivery_at: {
                 type: DataTypes.DATE,
                 allowNull: true,

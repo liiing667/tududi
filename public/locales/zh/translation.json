@@ -45,7 +45,8 @@
     "hideSearch": "收起搜索",
     "showSearch": "显示搜索",
     "beta": "测试版",
-    "comingSoon": "即将推出"
+    "comingSoon": "即将推出",
+    "hideDetails": "隐藏详情"
   },
   "sidebar": {
     "dashboard": "仪表板",
@@ -2381,7 +2382,8 @@
       "status": {
         "delivered": "已送达",
         "failed": "失败（{{error}}）",
-        "pending": "等待重试"
+        "pending": "等待重试",
+        "sending": "发送中"
       },
       "testSent": "{{name}} 已接收测试消息。",
       "disabledFailures": "因发送失败次数过多已关闭。请检查地址，然后重新开启。",
@@ -2402,7 +2404,50 @@
       "newSecret": "新密钥",
       "history": "历史记录",
       "confirmDelete": "确定删除？",
-      "delete": "删除"
+      "delete": "删除",
+      "eventIdentity": "事件身份",
+      "attempts": "尝试次数",
+      "receipts": "回执",
+      "retryDelivery": "恢复送达"
+    },
+    "dailyReports": {
+      "title": "日报记录",
+      "description": "日报组装与通知送达分开记账。可按当地日期补回漏发日报，或单独恢复某个接收端，且保持稳定事件身份不变。",
+      "state": {
+        "notGenerated": "未生成",
+        "generationFailed": "组装失败",
+        "pendingDelivery": "待送达",
+        "confirmed": "已确认"
+      },
+      "legendNotGenerated": "未生成",
+      "legendPending": "待送达",
+      "legendConfirmed": "已确认",
+      "eventIdentity": "事件身份",
+      "notCreatedYet": "恢复时创建",
+      "assemblyFailed": "组装失败",
+      "generateAndSend": "修复并补送",
+      "recoverMissed": "恢复漏发",
+      "details": "送达详情",
+      "noRecipients": "该日期还没有配置日报接收端。",
+      "confirmedOf": "已确认",
+      "recovered": "日报补送已完成。",
+      "generated": "日报已生成并入队。",
+      "recipientQueued": "该接收端恢复完成。",
+      "deliveryRecovered": "已用同一事件身份恢复投递。",
+      "endpointReenabled": "接收端已重新启用，连续失败停用依据已清除。",
+      "recipient": {
+        "confirmed": "已确认",
+        "failed": "失败",
+        "sending": "发送中",
+        "missing": "尚未入队",
+        "pending": "等待中"
+      },
+      "attempts": "尝试次数",
+      "receiptsRecorded": "回执已记录",
+      "disabledBasis": "连续失败 {{count}} 次后自动停用{{at}}。",
+      "reenable": "重新启用接收端",
+      "retryDelivery": "恢复送达",
+      "queueRecipient": "为该接收端入队"
     }
   },
   "projectStatus": {

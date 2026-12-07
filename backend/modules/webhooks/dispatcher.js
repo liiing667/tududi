@@ -1,8 +1,8 @@
 'use strict';
 
 const crypto = require('crypto');
-const { Op } = require('sequelize');
-const { Webhook, WebhookDelivery } = require('../../models');
+const { Op, Transaction } = require('sequelize');
+const { Webhook, WebhookDelivery, sequelize } = require('../../models');
 const secretCipher = require('../../shared/crypto/secretCipher');
 const { safeRequest } = require('../caldav/services/safe-request');
 const { hasFeature } = require('../../services/entitlementsService');
@@ -65,12 +65,13 @@ const clip = (value, max) => {
     return text.length > max ? `${text.slice(0, max - 3)}...` : text;
 };
 
-function buildPayload(id, event, { text, data }) {
+function buildPayload(id, event, { text, data, createdAt = new Date() } = {}) {
     const message = clip(text, MAX_TEXT_LENGTH);
     return JSON.stringify({
         id,
         event,
-        created_at: new Date().toISOString(),
+        created_at:
+            createdAt instanceof Date ? createdAt.toISOString() : createdAt,
         // Chat apps read one of these as the message, so a Slack or
         // Discord webhook address works without anything in between.
         text: message,
@@ -113,6 +114,7 @@ async function emit(
             deliveries.push(
                 await WebhookDelivery.create({
                     uid: id,
+                    event_key: id,
                     webhook_id: hook.id,
                     event,
                     payload: buildPayload(id, event, { text, data }),
@@ -124,9 +126,7 @@ async function emit(
 
         if (immediate) {
             for (const delivery of deliveries) {
-                setImmediate(() => {
-                    deliver(delivery.id).catch(() => {});
-                });
+                scheduleDelivery(delivery.id);
             }
         }
         return deliveries;
@@ -143,9 +143,19 @@ function sign(secret, timestamp, body) {
         .digest('hex');
 }
 
+function scheduleDelivery(deliveryId) {
+    if (!sendImmediately) return;
+    setImmediate(() => {
+        deliver(deliveryId).catch(() => {});
+    });
+}
+
 // Throws on failure. Only the status code or error code is kept, never the
 // error message of a request, since the address can carry a token.
-async function post(webhook, { uid: deliveryUid, event, payload }) {
+async function post(
+    webhook,
+    { uid: deliveryUid, event_key: eventKey, event, payload }
+) {
     const url = secretCipher.decrypt(webhook.url);
     const secret = secretCipher.decrypt(webhook.secret);
     const timestamp = Math.floor(Date.now() / 1000);
@@ -159,6 +169,7 @@ async function post(webhook, { uid: deliveryUid, event, payload }) {
             'User-Agent': 'tududi-webhooks',
             'X-Tududi-Event': event,
             'X-Tududi-Delivery': deliveryUid,
+            'X-Tududi-Event-Id': eventKey || deliveryUid,
             'X-Tududi-Timestamp': String(timestamp),
             'X-Tududi-Signature': `sha256=${sign(secret, timestamp, payload)}`,
         },
@@ -180,25 +191,106 @@ function isFinal(status) {
     return status >= 400 && status < 500 && status !== 408 && status !== 429;
 }
 
-async function recordOutcome(webhook, delivered) {
+// Records the per-endpoint streak and automatic-disable basis. The row lock
+// makes concurrent receipts for one endpoint serialize their read-modify-
+// write counters; a success and failure arriving together cannot lose the
+// threshold update. The disable evidence remains after a late success.
+async function recordOutcome(webhookId, delivered, options = {}) {
     const now = new Date();
-    if (delivered) {
-        await webhook.update({
-            failure_count: 0,
-            last_delivery_at: now,
-            last_delivery_status: 'delivered',
+    const apply = async (transaction) => {
+        const locked = await Webhook.findByPk(webhookId, {
+            transaction,
+            lock: Transaction.LOCK.UPDATE,
         });
-        return;
+        if (!locked) return null;
+
+        if (delivered) {
+            await locked.update(
+                {
+                    failure_count: 0,
+                    last_delivery_at: now,
+                    last_delivery_status: 'delivered',
+                },
+                { transaction }
+            );
+            return locked;
+        }
+
+        const failures = Number(locked.failure_count || 0) + 1;
+        const reachesThreshold = failures >= DISABLE_AFTER_FAILURES;
+        const changes = {
+            failure_count: failures,
+            last_delivery_at: now,
+            last_delivery_status: 'failed',
+        };
+
+        if (reachesThreshold && locked.enabled) {
+            changes.enabled = false;
+            changes.disabled_reason = 'failures';
+            changes.disabled_at = now;
+            changes.disabled_failure_count = failures;
+        } else if (
+            reachesThreshold &&
+            locked.disabled_reason === 'failures' &&
+            locked.disabled_failure_count == null
+        ) {
+            changes.disabled_failure_count = failures;
+        }
+
+        await locked.update(changes, { transaction });
+        if (reachesThreshold) invalidate(locked.user_id);
+        return locked;
+    };
+
+    if (options.transaction) {
+        return apply(options.transaction);
     }
-    const failures = webhook.failure_count + 1;
-    const turnOff = failures >= DISABLE_AFTER_FAILURES;
-    await webhook.update({
-        failure_count: failures,
-        last_delivery_at: now,
-        last_delivery_status: 'failed',
-        ...(turnOff ? { enabled: false, disabled_reason: 'failures' } : {}),
-    });
-    if (turnOff) invalidate(webhook.user_id);
+
+    const transaction = await sequelize.transaction();
+    try {
+        const result = await apply(transaction);
+        await transaction.commit();
+        return result;
+    } catch (error) {
+        await transaction.rollback().catch(() => {});
+        throw error;
+    }
+}
+
+async function persistFailedAttempt({ delivery, webhook, error, attempts }) {
+    const { status, text } = describeError(error);
+    const giveUp = attempts >= MAX_ATTEMPTS || isFinal(status);
+    const nextAttemptAt = giveUp
+        ? null
+        : new Date(Date.now() + RETRY_DELAYS_MIN[attempts - 1] * 60000);
+
+    try {
+        await sequelize.transaction(async (transaction) => {
+            await delivery.update(
+                {
+                    status: giveUp ? 'failed' : 'pending',
+                    attempts,
+                    response_status: status,
+                    error: text,
+                    next_attempt_at: nextAttemptAt,
+                },
+                { transaction }
+            );
+            if (giveUp) {
+                await recordOutcome(webhook.id, false, { transaction });
+            }
+        });
+    } catch (persistenceError) {
+        // The HTTP attempt already happened. Leave the claimed row for the
+        // stuck-sending sweep or a manual recovery instead of throwing away
+        // the transport result.
+        logError(
+            `Failed to persist webhook failure receipt ${delivery.uid}:`,
+            persistenceError
+        );
+    }
+
+    return delivery.reload().catch(() => delivery);
 }
 
 async function deliver(deliveryId) {
@@ -222,32 +314,61 @@ async function deliver(deliveryId) {
     }
 
     const attempts = delivery.attempts + 1;
+    let response;
     try {
-        const response = await post(webhook, delivery);
-        await delivery.update({
-            status: 'delivered',
-            attempts,
-            response_status: response?.status ?? null,
-            error: null,
-            delivered_at: new Date(),
-            next_attempt_at: null,
-        });
-        await recordOutcome(webhook, true);
+        response = await post(webhook, delivery);
     } catch (error) {
-        const { status, text } = describeError(error);
-        const giveUp = attempts >= MAX_ATTEMPTS || isFinal(status);
-        await delivery.update({
-            status: giveUp ? 'failed' : 'pending',
-            attempts,
-            response_status: status,
-            error: text,
-            next_attempt_at: giveUp
-                ? null
-                : new Date(Date.now() + RETRY_DELAYS_MIN[attempts - 1] * 60000),
-        });
-        if (giveUp) await recordOutcome(webhook, false);
+        return persistFailedAttempt({ delivery, webhook, error, attempts });
     }
+
+    // The receiver has accepted. Commit the delivery receipt and the
+    // endpoint outcome together. If this write fails, the row remains
+    // 'sending'; recovery replays the same stable event identity and the
+    // receiver can deduplicate instead of treating it as a new report.
+    const now = new Date();
+    try {
+        await sequelize.transaction(async (transaction) => {
+            await delivery.update(
+                {
+                    status: 'delivered',
+                    attempts,
+                    response_status: response?.status ?? null,
+                    error: null,
+                    delivered_at: now,
+                    confirmed_at: now,
+                    next_attempt_at: null,
+                    accepted_attempts:
+                        Number(delivery.accepted_attempts || 0) + 1,
+                },
+                { transaction }
+            );
+            await recordOutcome(webhook.id, true, { transaction });
+        });
+        await delivery.reload();
+    } catch (receiptError) {
+        logError(
+            `Receiver accepted webhook delivery ${delivery.uid}, but the receipt was not persisted:`,
+            receiptError
+        );
+        await delivery.reload().catch(() => {});
+    }
+
     return delivery;
+}
+
+// Manual recovery from delivery details. Terminal failures and rows left in
+// 'sending' after a receipt-write crash are made due immediately; the frozen
+// payload and event_key are unchanged.
+async function retryDelivery(deliveryId) {
+    const delivery = await WebhookDelivery.findByPk(deliveryId);
+    if (!delivery) return null;
+    if (delivery.status === 'delivered') return delivery;
+
+    await delivery.update({
+        status: 'pending',
+        next_attempt_at: new Date(),
+    });
+    return deliver(delivery.id);
 }
 
 // Runs every minute from the task scheduler: sends what is due, frees
@@ -303,7 +424,10 @@ async function processDue({ now = new Date(), limit = 100 } = {}) {
 module.exports = {
     emit,
     deliver,
+    retryDelivery,
     processDue,
+    buildPayload,
+    scheduleDelivery,
     invalidate,
     knownToHaveNone,
     sign,
