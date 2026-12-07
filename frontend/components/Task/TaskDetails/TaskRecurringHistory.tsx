@@ -1,10 +1,12 @@
 import React, { useEffect, useState } from 'react';
+import { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import { SidePanelSection } from '../../SidePanel/SidePanelParts';
 import { formatShortDate, parseDateString } from '../../../utils/dateUtils';
 import {
     fetchRecurringHistory,
     RecurringHistory,
+    RecurringOccurrence,
 } from '../../../utils/tasksService';
 
 interface TaskRecurringHistoryProps {
@@ -17,6 +19,26 @@ interface TaskRecurringHistoryProps {
 const formatDay = (day: string): string => {
     const date = parseDateString(day);
     return date ? formatShortDate(date) : day;
+};
+
+const renderOccurrenceStatus = (
+    occurrence: RecurringOccurrence,
+    t: TFunction
+) => {
+    if (occurrence.skipped) {
+        return t('task.occurrenceSkipped', 'Skipped');
+    }
+
+    const completedDay = formatDay(occurrence.completed_date);
+    if (occurrence.made_up) {
+        return t('task.occurrenceMadeUpOn', 'Made up {{date}}', {
+            date: completedDay,
+        });
+    }
+
+    return t('task.occurrenceCompletedOn', 'Completed {{date}}', {
+        date: completedDay,
+    });
 };
 
 const TaskRecurringHistory: React.FC<TaskRecurringHistoryProps> = ({
@@ -97,6 +119,15 @@ const TaskRecurringHistory: React.FC<TaskRecurringHistoryProps> = ({
                             skipped: history.skipped_count,
                         }
                     )}
+                    {history.made_up_count > 0 && (
+                        <span className="ml-1">
+                            {t(
+                                'task.recurringHistoryMadeUpSummary',
+                                '({{count}} made up)',
+                                { count: history.made_up_count }
+                            )}
+                        </span>
+                    )}
                 </p>
                 <ul className="space-y-2 text-sm">
                     {history.occurrences.map((occurrence) => (
@@ -108,17 +139,7 @@ const TaskRecurringHistory: React.FC<TaskRecurringHistoryProps> = ({
                                 {formatDay(occurrence.scheduled_for)}
                             </span>
                             <span className="text-gray-500 dark:text-gray-400">
-                                {occurrence.skipped
-                                    ? t('task.occurrenceSkipped', 'Skipped')
-                                    : t(
-                                          'task.occurrenceCompletedOn',
-                                          'Completed {{date}}',
-                                          {
-                                              date: formatDay(
-                                                  occurrence.completed_date
-                                              ),
-                                          }
-                                      )}
+                                {renderOccurrenceStatus(occurrence, t)}
                             </span>
                         </li>
                     ))}

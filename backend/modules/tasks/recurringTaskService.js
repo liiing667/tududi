@@ -1,6 +1,18 @@
 const moment = require('moment-timezone');
 const { getWeekdayInTimezone } = require('../../utils/timezone-utils');
 
+// A timed occurrence is anchored to a wall-clock time in the user's
+// timezone (e.g. "every day at 09:00 Berlin time"). Advancing it with UTC
+// arithmetic shifts that clock across DST: 09:00 CEST becomes 08:00 CET.
+// Day/week stepping therefore happens on local calendar fields and the
+// result is rebuilt at the original local time, so the wall clock stays
+// fixed through every spring-forward and fall-back.
+const advanceLocalCalendar = (fromDate, timezone, add) => {
+    const local = moment.tz(fromDate, timezone);
+    const next = add(local.clone());
+    return next.toDate();
+};
+
 // The monthly calculations read calendar fields in UTC, but a due date is the
 // user's local day (stored as the end of that day in UTC). Run them on the
 // local date and clock, then turn the result back into an instant.
@@ -49,12 +61,27 @@ const calculateNextDueDate = (task, fromDate, timezone = 'UTC') => {
 
     switch (task.recurrence_type) {
         case 'daily':
+            if (task.due_has_time) {
+                return advanceLocalCalendar(startDate, timezone, (local) =>
+                    local.add(task.recurrence_interval || 1, 'days')
+                );
+            }
             return calculateDailyRecurrence(
                 startDate,
                 task.recurrence_interval || 1
             );
 
         case 'weekly':
+            if (task.due_has_time) {
+                return advanceLocalCalendar(startDate, timezone, (local) =>
+                    calculateWeeklyRecurrenceLocal(
+                        local,
+                        task.recurrence_interval || 1,
+                        task.recurrence_weekday,
+                        task.recurrence_weekdays
+                    )
+                );
+            }
             return calculateWeeklyRecurrence(
                 startDate,
                 task.recurrence_interval || 1,
@@ -101,37 +128,32 @@ const calculateDailyRecurrence = (fromDate, interval) => {
     return nextDate;
 };
 
-const calculateWeeklyRecurrence = (
-    fromDate,
-    interval,
-    weekday,
-    weekdays,
-    timezone = 'UTC'
-) => {
-    const nextDate = new Date(fromDate);
-
-    // Handle multiple weekdays (e.g. Tuesday AND Thursday)
-    const parsedWeekdays = weekdays
+const parseWeekdays = (weekdays) =>
+    weekdays
         ? Array.isArray(weekdays)
             ? weekdays
             : JSON.parse(weekdays)
         : null;
 
+// Pure calendar step: given the local weekday (0=Sunday..6=Saturday) the
+// series is advancing from, returns the number of days to the next
+// occurrence. Shared by the UTC (date-only) and local-clock (timed)
+// implementations so preview, completion and skip can never diverge.
+const weeklyDaysToNext = (
+    currentDay,
+    interval,
+    weekday,
+    parsedWeekdays
+) => {
     if (parsedWeekdays && parsedWeekdays.length > 0) {
         const sorted = [...parsedWeekdays].sort((a, b) => a - b);
-        // Read the weekday in the user's timezone, not getUTCDay(): fromDate
-        // may represent "local midnight" as a UTC instant, whose UTC calendar
-        // day is the previous day for positive-UTC-offset timezones.
-        const currentDay = getWeekdayInTimezone(nextDate, timezone);
 
         // Find next weekday in calendar order (accounting for week wrap)
-        let nextWeekday = null;
         let daysToNext = null;
 
-        for (let i = 1; i <= 7; i++) {
+        for (let i = 1; i <= 7; i += 1) {
             const testDay = (currentDay + i) % 7;
             if (sorted.includes(testDay)) {
-                nextWeekday = testDay;
                 daysToNext = i;
                 break;
             }
@@ -139,23 +161,20 @@ const calculateWeeklyRecurrence = (
 
         if (daysToNext === null) {
             // No weekday found (shouldn't happen), fallback
-            daysToNext = interval * 7;
-        } else if (daysToNext < 7) {
-            // Next weekday is within current 7-day period
-            // Determine if we should skip weeks based on interval
+            return interval * 7;
+        }
+
+        if (daysToNext < 7) {
+            // Next weekday is within current 7-day period. Determine if the
+            // interval skips whole weeks first.
             const isAdjacentDay = daysToNext === 1;
 
-            // Determine if current day is the last weekday in the pattern
-            // (considering calendar order, where the highest day number is last,
-            // except Sunday(0) which wraps around)
+            // Highest day number is last, except Sunday(0) which wraps.
             const maxWeekday = Math.max(...sorted);
             const isOnLastWeekday = currentDay === maxWeekday;
-
-            // Special case: if pattern includes Sunday(0), check if we're on it
-            // and all other weekdays are higher (meaning we're at the end of the pattern)
-            const hasSunday = sorted.includes(0);
             const isOnSundayWithHigherDays =
-                currentDay === 0 && sorted.every((d) => d === 0 || d > 0);
+                currentDay === 0 &&
+                sorted.every((d) => d === 0 || d > 0);
 
             // Counting from a day outside the pattern (completed on another
             // weekday, or no due date) starts a fresh cycle, so the interval
@@ -168,8 +187,6 @@ const calculateWeeklyRecurrence = (
                     (!isAdjacentDay &&
                         (isOnLastWeekday || isOnSundayWithHigherDays)))
             ) {
-                // Off the pattern, or on the last weekday of the pattern
-                // cycle: add interval skip
                 daysToNext += (interval - 1) * 7;
             }
         } else {
@@ -177,10 +194,11 @@ const calculateWeeklyRecurrence = (
             daysToNext += (interval - 1) * 7;
         }
 
-        nextDate.setUTCDate(nextDate.getUTCDate() + daysToNext);
-    } else if (weekday !== null && weekday !== undefined) {
-        const currentWeekday = getWeekdayInTimezone(nextDate, timezone);
-        let daysUntilTarget = (weekday - currentWeekday + 7) % 7;
+        return daysToNext;
+    }
+
+    if (weekday !== null && weekday !== undefined) {
+        let daysUntilTarget = (weekday - currentDay + 7) % 7;
 
         if (daysUntilTarget === 0) {
             daysUntilTarget = interval * 7;
@@ -188,7 +206,69 @@ const calculateWeeklyRecurrence = (
             daysUntilTarget += (interval - 1) * 7;
         }
 
-        nextDate.setUTCDate(nextDate.getUTCDate() + daysUntilTarget);
+        return daysUntilTarget;
+    }
+
+    return interval * 7;
+};
+
+// Timed weekly step on local calendar fields: the returned moment keeps the
+// original local wall-clock time across DST changes.
+const calculateWeeklyRecurrenceLocal = (
+    localMoment,
+    interval,
+    weekday,
+    weekdays
+) => {
+    const parsedWeekdays = parseWeekdays(weekdays);
+    const daysToNext = weeklyDaysToNext(
+        localMoment.day(),
+        interval,
+        weekday,
+        parsedWeekdays
+    );
+    return localMoment.add(daysToNext, 'days');
+};
+
+const calculateWeeklyRecurrence = (
+    fromDate,
+    interval,
+    weekday,
+    weekdays,
+    timezone = 'UTC'
+) => {
+    const nextDate = new Date(fromDate);
+
+    // Handle multiple weekdays (e.g. Tuesday AND Thursday)
+    const parsedWeekdays = parseWeekdays(weekdays);
+
+    if (parsedWeekdays && parsedWeekdays.length > 0) {
+        const sorted = [...parsedWeekdays].sort((a, b) => a - b);
+        // Read the weekday in the user's timezone, not getUTCDay(): fromDate
+        // may represent "local midnight" as a UTC instant, whose UTC calendar
+        // day is the previous day for positive-UTC-offset timezones.
+        const currentDay = getWeekdayInTimezone(nextDate, timezone);
+
+        nextDate.setUTCDate(
+            nextDate.getUTCDate() +
+                weeklyDaysToNext(
+                    currentDay,
+                    interval,
+                    null,
+                    parsedWeekdays
+                )
+        );
+    } else if (weekday !== null && weekday !== undefined) {
+        const currentWeekday = getWeekdayInTimezone(nextDate, timezone);
+        nextDate.setUTCDate(
+            nextDate.getUTCDate() +
+                weeklyDaysToNext(
+                    currentWeekday,
+                    interval,
+                    weekday,
+                    null
+                )
+        );
     } else {
         nextDate.setUTCDate(nextDate.getUTCDate() + interval * 7);
     }
@@ -370,62 +450,12 @@ const calculateVirtualOccurrences = (
             is_virtual: true,
         });
 
-        if (task.due_has_time) {
-            // For timed recurrences, advance the calendar date using local
-            // calendar arithmetic in userTimezone so advancing days/weeks is
-            // immune to UTC hour shifts across DST (e.g. 00:30 on the autumn
-            // fall-back day). Then rebuild the next instant with the parent's
-            // local wall-clock time.
-            const currentLocal = moment.tz(currentDate, userTimezone);
-            let nextDateInUserTz;
-            if (task.recurrence_type === 'daily') {
-                nextDateInUserTz = currentLocal
-                    .add(task.recurrence_interval || 1, 'days')
-                    .format('YYYY-MM-DD');
-            } else if (
-                task.recurrence_type === 'weekly' &&
-                !task.recurrence_weekdays &&
-                (task.recurrence_weekday === null ||
-                    task.recurrence_weekday === undefined ||
-                    task.recurrence_weekday === currentLocal.day())
-            ) {
-                nextDateInUserTz = currentLocal
-                    .add(task.recurrence_interval || 1, 'weeks')
-                    .format('YYYY-MM-DD');
-            } else {
-                const localMidday = moment
-                    .tz(
-                        `${currentLocal.format('YYYY-MM-DD')} 12:00:00`,
-                        'YYYY-MM-DD HH:mm:ss',
-                        userTimezone
-                    )
-                    .toDate();
-                const nextMidday = calculateNextDueDate(
-                    task,
-                    localMidday,
-                    userTimezone
-                );
-                if (!nextMidday) break;
-                nextDateInUserTz = moment(nextMidday)
-                    .tz(userTimezone)
-                    .format('YYYY-MM-DD');
-            }
-
-            const parentInstant = task.due_date
-                ? moment.utc(task.due_date)
-                : moment.utc(startFrom || currentDate);
-            const parentLocal = parentInstant.tz(userTimezone);
-            currentDate = moment
-                .tz(
-                    `${nextDateInUserTz} ${parentLocal.format('HH:mm:ss.SSS')}`,
-                    'YYYY-MM-DD HH:mm:ss.SSS',
-                    userTimezone
-                )
-                .toDate();
-        } else {
-            currentDate = calculateNextDueDate(task, currentDate, userTimezone);
-            if (!currentDate) break;
-        }
+        // One stepping rule for the preview and for real completion / skip
+        // (see planOccurrenceAdvance and skipRecurringOccurrence). Timed
+        // daily/weekly steps keep the local wall-clock time across DST, and
+        // monthly steps run on local calendar fields.
+        currentDate = calculateNextDueDate(task, currentDate, userTimezone);
+        if (!currentDate) break;
 
         iterationCount++;
     }

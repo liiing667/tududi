@@ -17,12 +17,19 @@ const {
     handleRecurrenceUpdate,
     skipRecurringOccurrence,
     planOccurrenceAdvance,
-    recordOccurrence,
+    recordOccurrenceAuditEvent,
     completeOccurrence,
 } = require('../../tasks/operations/recurring');
 const { handleCompletionStatus } = require('../../tasks/operations/completion');
 const { Op } = require('sequelize');
-const { sequelize, Task, Project, Tag, Area } = require('../../../models');
+const {
+    sequelize,
+    Task,
+    Project,
+    Tag,
+    Area,
+    RecurringCompletion,
+} = require('../../../models');
 const {
     validateProjectAccess,
     validateDeferUntilAndDueDate,
@@ -923,6 +930,23 @@ function registerTaskTools(server, context, tools) {
             await sequelize.transaction(async (transaction) => {
                 await task.update(updates, { transaction });
 
+                // Write the completion history in the same transaction as
+                // the in-place advancement, so a failed history write rolls
+                // the due-date move back instead of leaving them diverged.
+                if (recurringOccurrence) {
+                    await RecurringCompletion.create(
+                        {
+                            task_id: task.id,
+                            completed_at:
+                                recurringOccurrence.completedAt,
+                            original_due_date:
+                                recurringOccurrence.originalDueDate,
+                            skipped: false,
+                        },
+                        { transaction }
+                    );
+                }
+
                 const tagInstances = await resolveTagsForTransaction(
                     params.tags,
                     context.userId,
@@ -934,7 +958,7 @@ function registerTaskTools(server, context, tools) {
             });
 
             if (recurringOccurrence) {
-                await recordOccurrence(
+                await recordOccurrenceAuditEvent(
                     task,
                     recurringOccurrence,
                     context.userId

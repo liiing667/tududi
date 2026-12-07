@@ -182,6 +182,7 @@ export interface RecurringOccurrence {
     completed_at: string;
     completed_date: string;
     skipped: boolean;
+    made_up: boolean;
 }
 
 export interface RecurringHistory {
@@ -189,6 +190,7 @@ export interface RecurringHistory {
     total: number;
     completed_count: number;
     skipped_count: number;
+    made_up_count: number;
     has_more: boolean;
 }
 

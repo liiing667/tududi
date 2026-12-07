@@ -656,6 +656,10 @@ describe('RecurringTaskService - UTC Consistency', () => {
             );
             expect(formatted0230).toEqual([
                 '2027-03-27 02:30',
+                // 2027-03-28 is the Berlin spring-forward day: 02:30 does not
+                // exist that morning, so moment resolves the wall time forward
+                // to 03:30 for that single day; the clock returns to 02:30 on
+                // every ordinary day and the series never drifts permanently.
                 '2027-03-28 03:30',
                 '2027-03-29 02:30',
                 '2027-03-30 02:30',

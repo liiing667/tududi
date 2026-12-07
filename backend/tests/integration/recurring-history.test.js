@@ -55,17 +55,20 @@ describe('GET /api/task/:uid/recurring-history', () => {
         expect(response.body.total).toBe(2);
         expect(response.body.completed_count).toBe(1);
         expect(response.body.skipped_count).toBe(1);
+        expect(response.body.made_up_count).toBe(1);
         expect(response.body.has_more).toBe(false);
         expect(response.body.occurrences).toEqual([
             expect.objectContaining({
                 scheduled_for: '2030-03-08',
                 skipped: true,
+                made_up: false,
             }),
             expect.objectContaining({
                 scheduled_for: '2030-03-01',
                 completed_date: '2030-03-04',
                 completed_at: '2030-03-04T12:00:00.000Z',
                 skipped: false,
+                made_up: true,
             }),
         ]);
     });
@@ -85,6 +88,8 @@ describe('GET /api/task/:uid/recurring-history', () => {
 
         expect(response.body.occurrences[0].scheduled_for).toBe('2030-03-02');
         expect(response.body.occurrences[0].completed_date).toBe('2030-03-03');
+        expect(response.body.occurrences[0].made_up).toBe(true);
+        expect(response.body.made_up_count).toBe(1);
     });
 
     it('pages through the history without repeating a row', async () => {
@@ -167,6 +172,7 @@ describe('GET /api/task/:uid/recurring-history', () => {
         expect(response.body).toMatchObject({
             occurrences: [],
             total: 0,
+            made_up_count: 0,
             has_more: false,
         });
     });

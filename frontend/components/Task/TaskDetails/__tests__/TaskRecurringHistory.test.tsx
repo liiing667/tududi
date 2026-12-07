@@ -34,6 +34,7 @@ const occurrence = (id: number, overrides = {}) => ({
     completed_at: '2030-03-04T12:00:00.000Z',
     completed_date: '2030-03-04',
     skipped: false,
+    made_up: false,
     ...overrides,
 });
 
@@ -42,6 +43,7 @@ const history = (overrides = {}) => ({
     total: 1,
     completed_count: 1,
     skipped_count: 0,
+    made_up_count: 0,
     has_more: false,
     ...overrides,
 });
@@ -73,6 +75,30 @@ describe('TaskRecurringHistory', () => {
         expect(screen.getByText('Completed Mar 4, 2030')).toBeInTheDocument();
         expect(screen.getByText('Mar 8, 2030')).toBeInTheDocument();
         expect(screen.getByText('Skipped')).toBeInTheDocument();
+    });
+
+    it('labels a completion made up after its scheduled day', async () => {
+        fetchMock.mockResolvedValue(
+            history({
+                occurrences: [
+                    occurrence(1, {
+                        scheduled_for: '2030-03-01',
+                        completed_date: '2030-03-04',
+                        made_up: true,
+                    }),
+                ],
+                made_up_count: 1,
+            })
+        );
+
+        render(<TaskRecurringHistory taskUid="t-1" />);
+
+        expect(
+            await screen.findByText('Made up Mar 4, 2030')
+        ).toBeInTheDocument();
+        expect(
+            screen.getByText('(1 made up)')
+        ).toBeInTheDocument();
     });
 
     it('renders nothing when there is no history', async () => {

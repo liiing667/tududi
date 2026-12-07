@@ -34,6 +34,22 @@ This document explains how recurring tasks work in tududi from a user behavior p
 
 **Skipping an occurrence:** "Skip this occurrence" in the task's ... menu (or `POST /api/task/:uid/skip-occurrence`, or the `skip_task_occurrence` MCP tool) moves the task to its next due date without completing it. The occurrence is recorded with `skipped = true`, so it does not count in completion stats, the Today page or the daily plan. Skipping is refused for completed tasks and when the recurrence has no further occurrence.
 
+### One rule for previews, completions and skips
+
+The "Next Occurrences" preview (`GET /api/task/:uid/next-iterations`), the virtual occurrences in Upcoming, a real completion and a skip all step the series forward with the **same** calculation:
+
+- Occurrences are arranged on the user's **local calendar**. A timed task keeps its local wall-clock time forever: a daily "09:00" reminder is 09:00 local time before and after every DST change, even though the UTC instant shifts by an hour across the spring-forward (23-hour day) and fall-back (25-hour day) transitions.
+- Date-only tasks are anchored to the local calendar day and are unaffected by clock changes.
+- A completion and a skip can therefore never land on a different date than the preview showed.
+
+### Atomic, recoverable occurrence writes
+
+Moving the task to its next due date and writing the completion/skip history row happen in a single database transaction. A failure while writing the history rolls the due-date move back, so the task date can never advance without its history. Transient database errors (dropped connections, timeouts, deadlocks) are retried automatically; a permanent failure leaves the task on its original due date with no history row, ready to try again. A re-sent completion is idempotent: an occurrence already recorded is not counted twice and does not move the task again.
+
+### Make-up (late completion) attribution
+
+Each history row keeps both the date it was scheduled for (`original_due_date`) and the time it was actually completed. A non-skipped completion finished on a later local calendar day than its scheduled day is flagged `made_up = true` in `GET /api/task/:uid/recurring-history`, and the series-level total is returned as `made_up_count`. On-time completions are not make-ups, and skipped occurrences never are: they were not done at all.
+
 ---
 
 ## **Pattern Rules**
@@ -84,7 +100,7 @@ This document explains how recurring tasks work in tududi from a user behavior p
 
 15. **You can see completion history:**
     - A recurring task's side panel and its full page have a History section, shown once there is something to list
-    - Each occurrence shows the date it was scheduled for and the date it was completed, or Skipped
+    - Each occurrence shows the date it was scheduled for and the date it was completed, or Skipped; a completion finished after its scheduled day is labelled Made up
     - Newest first, ten at a time, with totals for completed and skipped
     - `GET /api/task/:uid/recurring-history?limit=&offset=` returns the same list (limit up to 100)
 

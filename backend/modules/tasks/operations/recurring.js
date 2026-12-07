@@ -1,4 +1,5 @@
-const { Task, RecurringCompletion } = require('../../../models');
+const { Task, RecurringCompletion, sequelize } = require('../../../models');
+const moment = require('moment-timezone');
 const taskRepository = require('../repository');
 const {
     calculateNextDueDate,
@@ -12,6 +13,7 @@ const {
     dateStringToUTC,
     getCurrentDateInTimezone,
     getWeekdayInTimezone,
+    utcToUserDateString,
 } = require('../../../utils/timezone-utils');
 
 async function handleRecurrenceUpdate(task, recurrenceFields, reqBody) {
@@ -81,7 +83,6 @@ async function handleRecurrenceUpdate(task, recurrenceFields, reqBody) {
 async function calculateNextIterations(task, startFromDate, userTimezone) {
     const iterations = [];
     const safeTimezone = getSafeTimezone(userTimezone);
-    const moment = require('moment-timezone');
 
     // Get today's date string in user's local timezone (YYYY-MM-DD)
     let todayLocalStr;
@@ -155,11 +156,6 @@ async function calculateNextIterations(task, startFromDate, userTimezone) {
                 ? task.recurrence_weekdays
                 : JSON.parse(task.recurrence_weekdays);
             const todayWeekday = getWeekdayInTimezone(nextDate, safeTimezone);
-            console.log('Weekly recurrence check:', {
-                weekdays,
-                todayWeekday,
-                includes: weekdays.includes(todayWeekday),
-            });
             includesToday = weekdays.includes(todayWeekday);
         } else if (
             task.recurrence_weekday !== null &&
@@ -204,86 +200,13 @@ async function calculateNextIterations(task, startFromDate, userTimezone) {
         }
     }
 
-    console.log('calculateNextIterations:', {
-        startDate: startDate.toISOString(),
-        includesToday,
-        recurrence_type: task.recurrence_type,
-        recurrence_weekdays: task.recurrence_weekdays,
-    });
-
     // If today doesn't match, calculate the next occurrence
     if (!includesToday) {
-        if (task.recurrence_type === 'daily') {
-            nextDate.setUTCDate(
-                nextDate.getUTCDate() + (task.recurrence_interval || 1)
-            );
-        } else if (task.recurrence_type === 'weekly') {
-            const interval = task.recurrence_interval || 1;
-            if (task.recurrence_weekdays) {
-                const weekdays = Array.isArray(task.recurrence_weekdays)
-                    ? task.recurrence_weekdays
-                    : JSON.parse(task.recurrence_weekdays);
-                const sorted = [...weekdays].sort((a, b) => a - b);
-                const currentDay = getWeekdayInTimezone(nextDate, safeTimezone);
-                const laterInWeek = sorted.filter((d) => d > currentDay);
-                if (laterInWeek.length > 0) {
-                    nextDate.setUTCDate(
-                        nextDate.getUTCDate() + (laterInWeek[0] - currentDay)
-                    );
-                } else {
-                    const daysToNextFirst =
-                        (7 - currentDay + sorted[0]) % 7 || 7;
-                    nextDate.setUTCDate(
-                        nextDate.getUTCDate() +
-                            daysToNextFirst +
-                            (interval - 1) * 7
-                    );
-                }
-            } else if (
-                task.recurrence_weekday !== null &&
-                task.recurrence_weekday !== undefined
-            ) {
-                const currentWeekday = getWeekdayInTimezone(
-                    nextDate,
-                    safeTimezone
-                );
-                const daysUntilTarget =
-                    (task.recurrence_weekday - currentWeekday + 7) % 7;
-                if (daysUntilTarget === 0) {
-                    nextDate.setUTCDate(nextDate.getUTCDate() + interval * 7);
-                } else {
-                    nextDate.setUTCDate(
-                        nextDate.getUTCDate() + daysUntilTarget
-                    );
-                }
-            } else {
-                nextDate.setUTCDate(nextDate.getUTCDate() + interval * 7);
-            }
-        } else if (task.recurrence_type === 'monthly') {
-            // Advance to next month's occurrence using local timezone arithmetic
-            // to avoid UTC-hour drift that causes off-by-one dates for UTC+ users.
-            const localParts = todayLocalStr.split('-');
-            const localYear = parseInt(localParts[0], 10);
-            const localMonth = parseInt(localParts[1], 10); // 1-indexed
-            const localDay = parseInt(localParts[2], 10);
-            const interval = task.recurrence_interval || 1;
-            const targetDay =
-                task.recurrence_month_day !== null &&
-                task.recurrence_month_day !== undefined
-                    ? task.recurrence_month_day
-                    : localDay;
-            const totalMonths = localMonth - 1 + interval;
-            const nextYear = localYear + Math.floor(totalMonths / 12);
-            const nextMonthZeroIdx = totalMonths % 12;
-            const maxDay = new Date(
-                Date.UTC(nextYear, nextMonthZeroIdx + 1, 0)
-            ).getUTCDate();
-            const finalDay = Math.min(targetDay, maxDay);
-            const nextLocalDateStr = `${nextYear}-${String(nextMonthZeroIdx + 1).padStart(2, '0')}-${String(finalDay).padStart(2, '0')}`;
-            nextDate = dateStringToUTC(nextLocalDateStr, safeTimezone, 'start');
-        } else {
-            nextDate = calculateNextDueDate(task, startDate, safeTimezone);
-        }
+        // Same stepping rule as a real completion: local calendar fields for
+        // monthly patterns and the fixed local wall-clock time for timed
+        // daily/weekly series, so a preview can never disagree with what
+        // actually happens when the occurrence is completed or skipped.
+        nextDate = calculateNextDueDate(task, startDate, safeTimezone);
     }
 
     for (let i = 0; i < 6 && nextDate; i++) {
@@ -302,70 +225,7 @@ async function calculateNextIterations(task, startFromDate, userTimezone) {
             utc_date: nextDate.toISOString(),
         });
 
-        if (task.recurrence_type === 'daily') {
-            nextDate = new Date(nextDate);
-            nextDate.setUTCDate(
-                nextDate.getUTCDate() + (task.recurrence_interval || 1)
-            );
-        } else if (task.recurrence_type === 'weekly') {
-            nextDate = new Date(nextDate);
-
-            // Handle multiple weekdays
-            if (task.recurrence_weekdays) {
-                const weekdays = Array.isArray(task.recurrence_weekdays)
-                    ? task.recurrence_weekdays
-                    : JSON.parse(task.recurrence_weekdays);
-                const interval = task.recurrence_interval || 1;
-                const sorted = [...weekdays].sort((a, b) => a - b);
-                const currentDay = getWeekdayInTimezone(nextDate, safeTimezone);
-                const laterInWeek = sorted.filter((d) => d > currentDay);
-
-                if (laterInWeek.length > 0) {
-                    nextDate.setUTCDate(
-                        nextDate.getUTCDate() + (laterInWeek[0] - currentDay)
-                    );
-                } else {
-                    const daysToNextFirst =
-                        (7 - currentDay + sorted[0]) % 7 || 7;
-                    nextDate.setUTCDate(
-                        nextDate.getUTCDate() +
-                            daysToNextFirst +
-                            (interval - 1) * 7
-                    );
-                }
-            } else {
-                // Old behavior for single weekday
-                nextDate.setUTCDate(
-                    nextDate.getUTCDate() + (task.recurrence_interval || 1) * 7
-                );
-            }
-        } else if (task.recurrence_type === 'monthly') {
-            // Advance by interval months using local timezone date arithmetic.
-            // Using processDueDateForResponse gives us the local date string from
-            // the current nextDate, letting us advance months without UTC drift.
-            const currentLocalStr = processDueDateForResponse(
-                nextDate,
-                safeTimezone
-            );
-            const [y, m, d] = currentLocalStr.split('-').map(Number);
-            const interval = task.recurrence_interval || 1;
-            const targetDay =
-                task.recurrence_month_day !== null &&
-                task.recurrence_month_day !== undefined
-                    ? task.recurrence_month_day
-                    : d;
-            const totalMonths = m - 1 + interval;
-            const nextYear = y + Math.floor(totalMonths / 12);
-            const nextMonthZeroIdx = totalMonths % 12;
-            const maxDay = new Date(
-                Date.UTC(nextYear, nextMonthZeroIdx + 1, 0)
-            ).getUTCDate();
-            const finalDay = Math.min(targetDay, maxDay);
-            const nextLocalDateStr = `${nextYear}-${String(nextMonthZeroIdx + 1).padStart(2, '0')}-${String(finalDay).padStart(2, '0')}`;
-            nextDate = dateStringToUTC(nextLocalDateStr, safeTimezone, 'start');
-        } else {
-            nextDate = calculateNextDueDate(task, nextDate, safeTimezone);
-        }
+        nextDate = calculateNextDueDate(task, nextDate, safeTimezone);
     }
 
     return iterations;
@@ -443,6 +303,12 @@ async function recordOccurrence(task, occurrence, userId) {
         skipped: false,
     });
 
+    await recordOccurrenceAuditEvent(task, occurrence, userId);
+}
+
+// Best-effort audit trail for a completion whose history row was written
+// inside the advancement transaction (see persistOccurrenceAdvance).
+async function recordOccurrenceAuditEvent(task, occurrence, userId) {
     try {
         await logEvent({
             taskId: task.id,
@@ -466,25 +332,175 @@ async function recordOccurrence(task, occurrence, userId) {
     }
 }
 
+// How many times a transient write (deadlock, connection reset, ...) is
+// retried before the caller sees the failure.
+const OCCURRENCE_WRITE_MAX_ATTEMPTS = 3;
+const OCCURRENCE_WRITE_RETRY_DELAY_MS = 100;
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Runs a recurring occurrence write, retrying transient database failures.
+// Retries are safe because every attempt runs inside a transaction: either
+// both the task advancement and the history row commit together, or neither
+// does, so the task can never move on without its completion record.
+async function withOccurrenceWriteRetry(operation) {
+    let lastError;
+
+    for (let attempt = 1; attempt <= OCCURRENCE_WRITE_MAX_ATTEMPTS; attempt += 1) {
+        try {
+            return await sequelize.transaction((transaction) =>
+                operation(transaction)
+            );
+        } catch (error) {
+            lastError = error;
+            const connectionCode =
+                error?.parent?.code || error?.original?.code || error?.code;
+            // Only transient Sequelize failures are worth retrying; a
+            // validation or constraint error would fail identically again.
+            const isTransientSequelizeError = [
+                'SequelizeConnectionError',
+                'SequelizeConnectionRefusedError',
+                'SequelizeConnectionTimedOutError',
+                'SequelizeTimeoutError',
+                'SequelizeHostNotReachableError',
+                'SequelizeHostNotFoundError',
+                'SequelizeConnectionAcquireTimeoutError',
+            ].includes(error?.name);
+            const retryable =
+                isTransientSequelizeError ||
+                [
+                    'ECONNRESET',
+                    'ETIMEDOUT',
+                    'EPIPE',
+                    'PROTOCOL_CONNECTION_LOST',
+                    // PostgreSQL transient SQL states surface as a generic
+                    // SequelizeDatabaseError, so retry on their SQL codes.
+                    '40P01', // deadlock_detected
+                    '55P03', // lock_not_available
+                    '57P03', // cannot_connect_now
+                    '08006', // connection_failure
+                ].includes(connectionCode);
+
+            if (!retryable || attempt === OCCURRENCE_WRITE_MAX_ATTEMPTS) {
+                throw error;
+            }
+
+            logError(
+                `Transient failure writing recurring occurrence ` +
+                    `(attempt ${attempt}/${OCCURRENCE_WRITE_MAX_ATTEMPTS}), ` +
+                    'retrying:',
+                error
+            );
+            await sleep(OCCURRENCE_WRITE_RETRY_DELAY_MS * attempt);
+        }
+    }
+
+    throw lastError;
+}
+
+// True when the history already holds the row for this occurrence, so a
+// retried request after a lost response cannot double-count a completion.
+async function findRecordedOccurrence(taskId, originalDueDate, skipped) {
+    if (!originalDueDate) return null;
+    return RecurringCompletion.findOne({
+        where: {
+            task_id: taskId,
+            original_due_date: originalDueDate,
+            skipped,
+        },
+    });
+}
+
+// Writes the task update and its recurring history row together, with the
+// same retry/transaction guarantees as completeOccurrence. Used by the main
+// PATCH route, which carries other attribute changes alongside completion.
+async function persistOccurrenceAdvance(
+    task,
+    taskAttributes,
+    occurrence
+) {
+    await withOccurrenceWriteRetry(async (transaction) => {
+        await task.update(taskAttributes, { transaction });
+
+        await RecurringCompletion.create(
+            {
+                task_id: task.id,
+                completed_at: occurrence.completedAt,
+                original_due_date: occurrence.originalDueDate,
+                skipped: false,
+            },
+            { transaction }
+        );
+    });
+}
+
 // Moves the task to its next due date and back to not started, or leaves it
 // done when the series has ended. Returns null for non-recurring tasks.
 async function completeOccurrence(task, { timezone = 'UTC', userId } = {}) {
     const occurrence = planOccurrenceAdvance(task, { timezone });
     if (!occurrence) return null;
 
-    await task.update(
-        occurrence.hasNext
-            ? {
-                  status: Task.STATUS.NOT_STARTED,
-                  completed_at: null,
-                  due_date: occurrence.nextDueDate,
-              }
-            : {
-                  status: Task.STATUS.DONE,
-                  completed_at: occurrence.completedAt,
-              }
+    // Idempotent recovery: if a previous attempt already committed the
+    // history row (e.g. the response was lost), don't advance the task again.
+    const alreadyRecorded = await findRecordedOccurrence(
+        task.id,
+        occurrence.originalDueDate,
+        false
     );
-    await recordOccurrence(task, occurrence, userId);
+    if (alreadyRecorded) {
+        return occurrence;
+    }
+
+    await withOccurrenceWriteRetry(async (transaction) => {
+        await task.update(
+            occurrence.hasNext
+                ? {
+                      status: Task.STATUS.NOT_STARTED,
+                      completed_at: null,
+                      due_date: occurrence.nextDueDate,
+                  }
+                : {
+                      status: Task.STATUS.DONE,
+                      completed_at: occurrence.completedAt,
+                  },
+            { transaction }
+        );
+
+        await RecurringCompletion.create(
+            {
+                task_id: task.id,
+                completed_at: occurrence.completedAt,
+                original_due_date: occurrence.originalDueDate,
+                skipped: false,
+            },
+            { transaction }
+        );
+    });
+
+    // The audit event is best-effort and never blocks or rolls back the
+    // completion; mirror recordOccurrence's existing behaviour.
+    try {
+        await logEvent({
+            taskId: task.id,
+            userId,
+            eventType: 'recurring_occurrence_completed',
+            fieldName: 'recurrence',
+            oldValue: occurrence.originalDueDate,
+            newValue: occurrence.nextDueDate,
+            metadata: {
+                action: 'recurring_occurrence_completed',
+                original_due_date: occurrence.originalDueDate.toISOString(),
+                next_due_date:
+                    occurrence.nextDueDate?.toISOString?.() ?? null,
+                completion_based: occurrence.completionBased,
+            },
+        });
+    } catch (eventError) {
+        logError(
+            'Error logging recurring occurrence completion event:',
+            eventError
+        );
+    }
 
     return occurrence;
 }
@@ -529,17 +545,28 @@ async function skipRecurringOccurrence(task, userId, userTimezone) {
         return { error: 'This task has no next occurrence to skip to.' };
     }
 
-    await task.update({
-        due_date: nextDueDate,
-        status: Task.STATUS.NOT_STARTED,
-        completed_at: null,
-    });
+    // Atomic with the completion path: the due date moves only if the
+    // skipped history row is written in the same transaction, with the same
+    // retry safety for transient database failures.
+    await withOccurrenceWriteRetry(async (transaction) => {
+        await task.update(
+            {
+                due_date: nextDueDate,
+                status: Task.STATUS.NOT_STARTED,
+                completed_at: null,
+            },
+            { transaction }
+        );
 
-    await RecurringCompletion.create({
-        task_id: task.id,
-        completed_at: skippedAt,
-        original_due_date: originalDueDate,
-        skipped: true,
+        await RecurringCompletion.create(
+            {
+                task_id: task.id,
+                completed_at: skippedAt,
+                original_due_date: originalDueDate,
+                skipped: true,
+            },
+            { transaction }
+        );
     });
 
     try {
@@ -580,23 +607,55 @@ async function getRecurringHistory(task, timezone, { limit, offset }) {
         RecurringCompletion.count({ where: { ...where, skipped: true } }),
     ]);
 
-    return {
-        occurrences: rows.map((row) => ({
+    // A make-up is a real completion landed on a later local calendar day
+    // than the one it was scheduled for. Skipped rows never count because
+    // they were not done at all. The count spans the whole series, not just
+    // the current page, so it is computed in SQL on local date parts.
+    const madeUpCountRow = await sequelize.query(
+        `SELECT COUNT(*)::int AS count
+         FROM recurring_completions
+         WHERE task_id = :taskId
+           AND skipped = false
+           AND (completed_at AT TIME ZONE :timezone)::date
+             > (original_due_date AT TIME ZONE :timezone)::date`,
+        {
+            replacements: { taskId: task.id, timezone: safeTimezone },
+            type: sequelize.QueryTypes.SELECT,
+        }
+    );
+    const madeUpCount = madeUpCountRow[0]?.count || 0;
+
+    const occurrences = rows.map((row) => {
+        const scheduledFor = utcToUserDateString(
+            row.original_due_date,
+            safeTimezone
+        );
+        const completedDate = utcToUserDateString(
+            row.completed_at,
+            safeTimezone
+        );
+        const madeUp =
+            !row.skipped &&
+            Boolean(scheduledFor) &&
+            Boolean(completedDate) &&
+            completedDate > scheduledFor;
+
+        return {
             id: row.id,
-            scheduled_for: processDueDateForResponse(
-                row.original_due_date,
-                safeTimezone
-            ),
+            scheduled_for: scheduledFor,
             completed_at: row.completed_at.toISOString(),
-            completed_date: processDueDateForResponse(
-                row.completed_at,
-                safeTimezone
-            ),
+            completed_date: completedDate,
             skipped: Boolean(row.skipped),
-        })),
+            made_up: madeUp,
+        };
+    });
+
+    return {
+        occurrences,
         total,
         completed_count: total - skippedCount,
         skipped_count: skippedCount,
+        made_up_count: madeUpCount,
         has_more: offset + rows.length < total,
     };
 }
@@ -607,6 +666,10 @@ module.exports = {
     calculateNextIterations,
     planOccurrenceAdvance,
     recordOccurrence,
+    recordOccurrenceAuditEvent,
+    withOccurrenceWriteRetry,
+    findRecordedOccurrence,
+    persistOccurrenceAdvance,
     completeOccurrence,
     skipRecurringOccurrence,
 };

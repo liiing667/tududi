@@ -70,7 +70,9 @@ const {
     handleRecurrenceUpdate,
     calculateNextIterations,
     planOccurrenceAdvance,
-    recordOccurrence,
+    recordOccurrenceAuditEvent,
+    findRecordedOccurrence,
+    persistOccurrenceAdvance,
     skipRecurringOccurrence,
     getRecurringHistory,
 } = require('./operations/recurring');
@@ -822,6 +824,7 @@ router.patch('/task/:uid', requireTaskWriteAccess, async (req, res) => {
         );
 
         let recurringOccurrence = null;
+        let recurringOccurrenceAlreadyRecorded = false;
 
         if (
             status !== undefined &&
@@ -838,6 +841,17 @@ router.patch('/task/:uid', requireTaskWriteAccess, async (req, res) => {
                 taskAttributes.completed_at = null;
                 taskAttributes.due_date = recurringOccurrence.nextDueDate;
             }
+
+            // Defence in depth: the advancement transaction already makes a
+            // half-written occurrence impossible, but if a row for this exact
+            // scheduled occurrence already exists never count it twice.
+            recurringOccurrenceAlreadyRecorded = Boolean(
+                await findRecordedOccurrence(
+                    task.id,
+                    recurringOccurrence.originalDueDate,
+                    false
+                )
+            );
         }
 
         console.log('[routes.js] Before task.update - taskAttributes:', {
@@ -849,7 +863,22 @@ router.patch('/task/:uid', requireTaskWriteAccess, async (req, res) => {
         // the first time they change anything about it.
         if (task.example_of) taskAttributes.example_of = null;
 
-        await task.update(taskAttributes);
+        if (recurringOccurrence && recurringOccurrenceAlreadyRecorded) {
+            // The occurrence was persisted by an earlier attempt; leave the
+            // task where it is and skip both the update and a duplicate row.
+            recurringOccurrence = null;
+        } else if (recurringOccurrence) {
+            // Atomic advancement: the due-date move and the completion
+            // history row commit (and retry) together, so the task can never
+            // advance without its history being written.
+            await persistOccurrenceAdvance(
+                task,
+                taskAttributes,
+                recurringOccurrence
+            );
+        } else {
+            await task.update(taskAttributes);
+        }
 
         console.log('[routes.js] After task.update - task values:', {
             id: task.id,
@@ -884,8 +913,10 @@ router.patch('/task/:uid', requireTaskWriteAccess, async (req, res) => {
             );
         }
 
-        if (recurringOccurrence) {
-            await recordOccurrence(
+        // History was written inside the same transaction as the task
+        // advancement above; only the best-effort audit event remains.
+        if (recurringOccurrence && !recurringOccurrenceAlreadyRecorded) {
+            await recordOccurrenceAuditEvent(
                 task,
                 recurringOccurrence,
                 req.currentUser.id
