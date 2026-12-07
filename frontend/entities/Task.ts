@@ -13,6 +13,102 @@ export interface TaskRelation {
     task: { uid: string; name: string; status: StatusType | number };
 }
 
+export interface HiddenTaskRelation {
+    uid: string;
+    type: TaskRelationType;
+    relation_type: TaskRelationType;
+    direction: 'outgoing' | 'incoming';
+    hidden: true;
+}
+
+export interface DependencyGraphNode {
+    id?: number;
+    uid: string;
+    name: string;
+    status: StatusType | number;
+    blocked_by_count?: number;
+    is_blocked?: boolean;
+    is_resolved?: boolean;
+    executable?: boolean;
+}
+
+export interface DependencyGraphEdge {
+    uid: string;
+    from_uid: string;
+    to_uid: string;
+}
+
+export interface DependencyGraphCycleNode {
+    id?: number;
+    uid?: string;
+    name?: string;
+    status?: StatusType | number;
+    accessible: boolean;
+}
+
+export interface DependencyGraphResponse {
+    focal_uid: string;
+    nodes: DependencyGraphNode[];
+    edges: DependencyGraphEdge[];
+    hidden_relations: HiddenTaskRelation[];
+    cycle: {
+        detected: boolean;
+        node_ids: number[];
+        nodes: DependencyGraphCycleNode[];
+    };
+    summary: {
+        node_count: number;
+        edge_count: number;
+        component_node_count: number;
+        hidden_node_count: number;
+        hidden_relation_count: number;
+        cycle_detected: boolean;
+        truncated: boolean;
+        depth_limit: number | null;
+    };
+}
+
+export interface RelationPreview {
+    valid: boolean;
+    conflict: 'exists' | 'reverse_exists' | null;
+    would_create_cycle: boolean;
+    relation: {
+        requested_type: TaskRelationType;
+        stored_type: 'blocks' | 'related_to' | 'duplicates';
+        from_uid: string;
+        to_uid: string;
+    };
+    cycle: {
+        detected: boolean;
+        path: DependencyGraphCycleNode[];
+        existing_edge_count?: number;
+        cycle_edge_count?: number;
+        truncated: boolean;
+    };
+    impact: {
+        target: {
+            uid: string;
+            name: string;
+            status: StatusType | number;
+            blocked_by_count_before: number;
+            blocked_by_count_after: number;
+            is_blocked_before: boolean;
+            is_blocked_after: boolean;
+        };
+        source: {
+            uid: string;
+            name: string;
+            status: StatusType | number;
+            is_resolved: boolean;
+        };
+    };
+    permissions?: {
+        focal_task_access: string;
+        target_task_access: string;
+        reevaluated_at: string;
+    };
+}
+
 export type HabitPeriod = 'daily' | 'weekly' | 'monthly' | 'interval';
 export type HabitTimeOfDay = 'morning' | 'afternoon' | 'evening';
 

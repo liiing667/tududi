@@ -24,7 +24,9 @@ const loadTask = async (req, res) => {
 
 const handleError = (res, error, message) => {
     if (error instanceof service.RelationError) {
-        return res.status(error.status).json({ error: error.message });
+        return res
+            .status(error.status)
+            .json({ error: error.message, ...(error.details || {}) });
     }
     logError(message, error);
     return res.status(500).json({ error: 'Internal server error' });
@@ -35,15 +37,55 @@ router.get('/task/:uid/relations', requireTaskReadAccess, async (req, res) => {
     try {
         const task = await loadTask(req, res);
         if (!task) return;
-        const relations = await service.listRelations(
+        const bundle = await service.listRelationBundle(
             task,
             getAuthenticatedUserId(req)
         );
-        res.json({ relations });
+        res.json(bundle);
     } catch (error) {
         handleError(res, error, 'Error listing task relations:');
     }
 });
+
+// GET /api/task/:uid/dependency-graph
+router.get(
+    '/task/:uid/dependency-graph',
+    requireTaskReadAccess,
+    async (req, res) => {
+        try {
+            const task = await loadTask(req, res);
+            if (!task) return;
+            const graph = await service.getDependencyGraph(
+                task,
+                getAuthenticatedUserId(req)
+            );
+            res.json(graph);
+        } catch (error) {
+            handleError(res, error, 'Error loading dependency graph:');
+        }
+    }
+);
+
+// POST /api/task/:uid/relations/preview
+router.post(
+    '/task/:uid/relations/preview',
+    requireTaskWriteAccess,
+    async (req, res) => {
+        try {
+            const task = await loadTask(req, res);
+            if (!task) return;
+            const preview = await service.previewRelation({
+                task,
+                targetUid: req.body?.target_uid,
+                type: req.body?.type,
+                userId: getAuthenticatedUserId(req),
+            });
+            res.json(preview);
+        } catch (error) {
+            handleError(res, error, 'Error previewing task relation:');
+        }
+    }
+);
 
 // POST /api/task/:uid/relations  { target_uid, type }
 router.post(

@@ -35,6 +35,7 @@ import {
     fetchTaskOrder,
     saveTaskOrder,
     updateTask,
+    TASK_RELATIONS_CHANGED_EVENT,
 } from '../../utils/tasksService';
 import { mergeVisibleOrder } from '../Shared/sortableList';
 import IconSortDropdown from '../Shared/IconSortDropdown';
@@ -181,6 +182,22 @@ const ProjectDetails: React.FC = () => {
             }),
         []
     );
+
+    // Relation edits from an expanded task panel change both the blocked
+    // badges and the timeline's task_links. Refetch the project payload so
+    // the visible/reopened timeline does not keep stale arrows or counts.
+    useEffect(() => {
+        const onRelationsChanged = () => setReloadKey((key) => key + 1);
+        window.addEventListener(
+            TASK_RELATIONS_CHANGED_EVENT,
+            onRelationsChanged
+        );
+        return () =>
+            window.removeEventListener(
+                TASK_RELATIONS_CHANGED_EVENT,
+                onRelationsChanged
+            );
+    }, []);
 
     useEffect(() => {
         if (!uidSlug) return;

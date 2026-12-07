@@ -184,6 +184,9 @@ Any task can be linked to another task, in a different project or none, from the
 - One row is stored per link and the other side is derived, so removing a link from either task removes it for both
 - A task cannot be linked to itself, the same link cannot be added twice, and a circular blocking chain (A blocks B blocks A) is refused
 - You need edit access to both tasks. Linked tasks you cannot read are not shown, and never reveal their name
+- Cycle detection traverses the complete blocking graph with iterative BFS/DFS; chains longer than 100 levels and diamonds with multiple paths are not truncated
+- A relation preview (`POST /api/task/:uid/relations/preview`) rechecks current access and returns the proposed cycle path and blocked-count impact without writing. The dependency graph endpoint (`GET /api/task/:uid/dependency-graph`) returns the full connected blocking component, node executable state, and any cycle
+- If access to the other endpoint is revoked after a relation exists, the visible relation list omits that task's name/status but still returns the incident relation UID as a hidden link. A caller with write access to the original task can delete that stable relation UID; retrying an already-completed delete is idempotent on the client (404 is treated as success and views are refreshed)
 - Deleting a task removes its links. Link changes appear in the activity timeline of both tasks
 
 ### Blocked Tasks
@@ -198,6 +201,8 @@ Any task can be linked to another task, in a different project or none, from the
 
 - `GET /api/task/:uid/relations`
 - `POST /api/task/:uid/relations` with `{ "target_uid": "...", "type": "blocks" }`
+- `POST /api/task/:uid/relations/preview` with the same body; returns `valid`, `would_create_cycle`, full `cycle.path`, and `impact`
+- `GET /api/task/:uid/dependency-graph`; returns `nodes`, `edges`, access-filtered `hidden_relations`, `cycle`, and `summary`
 - `DELETE /api/task/:uid/relations/:relationUid`
 
 Task responses include `is_blocked` and `blocked_by_count`. Names of blockers come only from the relations endpoint, which checks the viewer's access.

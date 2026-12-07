@@ -1,5 +1,12 @@
 import { Metrics } from '../entities/Metrics';
-import { Task, TaskRelation, TaskRelationType } from '../entities/Task';
+import {
+    Task,
+    TaskRelation,
+    TaskRelationType,
+    DependencyGraphResponse,
+    HiddenTaskRelation,
+    RelationPreview,
+} from '../entities/Task';
 import {
     handleAuthResponse,
     getDefaultHeaders,
@@ -357,6 +364,66 @@ export const fetchTaskRelations = async (
     return data.relations || [];
 };
 
+export const fetchTaskRelationBundle = async (
+    taskUid: string
+): Promise<{
+    relations: TaskRelation[];
+    hidden_relations: HiddenTaskRelation[];
+}> => {
+    const response = await fetch(
+        getApiPath(`task/${encodeURIComponent(taskUid)}/relations`),
+        {
+            credentials: 'include',
+            headers: getDefaultHeaders(),
+        }
+    );
+
+    await handleAuthResponse(response, 'Failed to fetch task relations.');
+    const data = await response.json();
+    return {
+        relations: data.relations || [],
+        hidden_relations: data.hidden_relations || [],
+    };
+};
+
+export const previewTaskRelation = async (
+    taskUid: string,
+    targetUid: string,
+    type: TaskRelationType
+): Promise<RelationPreview> => {
+    const response = await fetch(
+        getApiPath(
+            `task/${encodeURIComponent(taskUid)}/relations/preview`
+        ),
+        {
+            method: 'POST',
+            credentials: 'include',
+            headers: await getPostHeadersWithCsrf(),
+            body: JSON.stringify({ target_uid: targetUid, type }),
+        }
+    );
+
+    await handleAuthResponse(response, 'Failed to preview relation.');
+    return await response.json();
+};
+
+export const fetchDependencyGraph = async (
+    taskUid: string
+): Promise<DependencyGraphResponse> => {
+    const response = await fetch(
+        getApiPath(
+            `task/${encodeURIComponent(taskUid)}/dependency-graph`
+        ),
+        {
+            credentials: 'include',
+            headers: getDefaultHeaders(),
+        }
+    );
+
+    await handleAuthResponse(response, 'Failed to load dependency graph.');
+    return await response.json();
+};
+
 export const createTaskRelation = async (
     taskUid: string,
     targetUid: string,
@@ -393,6 +460,16 @@ export const deleteTaskRelation = async (
             headers: await getPostHeadersWithCsrf(),
         }
     );
+
+    // A retried DELETE can arrive after the first request removed the row but
+    // lost its response. Treat that terminal 404 as success and notify both
+    // known endpoint UIDs so UI state cannot stay one-sided.
+    if (response.status === 404) {
+        notifyTaskRelationsChanged(
+            otherTaskUid ? [taskUid, otherTaskUid] : [taskUid]
+        );
+        return;
+    }
 
     await handleAuthResponse(response, 'Failed to remove relation.');
     notifyTaskRelationsChanged(
