@@ -5,6 +5,7 @@ const MergePhase = require('./merge-phase');
 const PushPhase = require('./push-phase');
 const SyncStateRepository = require('../repositories/sync-state-repository');
 const CalendarRepository = require('../repositories/calendar-repository');
+const RemoteCalendarRepository = require('../repositories/remote-calendar-repository');
 
 class SyncEngine {
     constructor() {
@@ -84,6 +85,61 @@ class SyncEngine {
                 syncResult.stats.conflicts = mergeResult.conflicts?.length || 0;
             }
 
+            // The remote sync cursor is the receive checkpoint.  A malformed item
+            // that was retained as a receipt failure, or a merge error, must keep the
+            // previous cursor active so the next sync replays the same report/receipt
+            // instead of skipping the unprocessed item.  Dry runs never commit.
+            const pullResult = syncResult.phases.pull;
+            const pullReceipt = pullResult?.receipt;
+            const mergeErrors = syncResult.phases.merge?.errors || [];
+            const hasReceiptFailures = (pullReceipt?.summary?.failed || 0) > 0;
+            const canCommitPullCursor =
+                !dryRun &&
+                direction !== 'push' &&
+                pullResult &&
+                !pullResult.skipped &&
+                Boolean(pullResult.nextSyncToken) &&
+                !hasReceiptFailures &&
+                mergeErrors.length === 0;
+
+            if (canCommitPullCursor) {
+                await RemoteCalendarRepository.updateServerSyncToken(
+                    pullResult.remoteCalendarId,
+                    pullResult.nextSyncToken
+                );
+                if (pullReceipt?.cursor) {
+                    pullReceipt.cursor.committed = true;
+                    pullReceipt.cursor.committedAt = new Date().toISOString();
+                }
+                syncResult.checkpoint = {
+                    status: 'committed',
+                    receiptId: pullReceipt?.id || null,
+                    cursor: pullResult.nextSyncToken,
+                };
+                logger.logInfo(
+                    `Committed CalDAV receive checkpoint for calendar ${calendarId}: ${pullResult.nextSyncToken}`
+                );
+            } else if (pullReceipt && !pullResult?.skipped) {
+                syncResult.checkpoint = {
+                    status: dryRun
+                        ? 'dry_run_not_committed'
+                        : 'awaiting_confirmation',
+                    receiptId: pullReceipt.id,
+                    activeCursor: pullReceipt.cursor?.before || null,
+                    offeredCursor:
+                        pullResult?.nextSyncToken ||
+                        pullReceipt.cursor?.offered ||
+                        null,
+                    failedItems: pullReceipt.summary.failed || 0,
+                    mergeErrors: mergeErrors.length,
+                    requiresReceiptConfirmation:
+                        hasReceiptFailures || mergeErrors.length > 0,
+                };
+                logger.logInfo(
+                    `CalDAV receive checkpoint for calendar ${calendarId} is not committed: ${JSON.stringify(syncResult.checkpoint)}`
+                );
+            }
+
             if (direction === 'push' || direction === 'bidirectional') {
                 logger.logInfo(
                     `Starting push phase for calendar ${calendarId}`
@@ -103,10 +159,15 @@ class SyncEngine {
                 syncResult.endTime - syncResult.startTime + 'ms';
 
             if (!dryRun) {
+                const checkpointNeedsAttention = Boolean(
+                    syncResult.checkpoint?.requiresReceiptConfirmation
+                );
                 await CalendarRepository.updateSyncStatus(
                     calendarId,
-                    'success',
-                    null
+                    checkpointNeedsAttention ? 'error' : 'success',
+                    checkpointNeedsAttention
+                        ? `CalDAV receive checkpoint requires attention: ${syncResult.checkpoint.failedItems} failed item(s), ${syncResult.checkpoint.mergeErrors} merge error(s); previous cursor retained`
+                        : null
                 );
             }
 

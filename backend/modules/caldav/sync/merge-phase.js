@@ -111,7 +111,12 @@ class MergePhase {
                         existingTask.id,
                         calendar.id,
                         existingTask.toJSON(),
-                        null
+                        {
+                            deleted: true,
+                            href: change.href,
+                            etag,
+                            kind: 'remote_deleted',
+                        }
                     );
                 }
 
@@ -119,6 +124,8 @@ class MergePhase {
                     uid: taskUid,
                     taskId: existingTask.id,
                     type: 'remote_deleted_local_modified',
+                    href: change.href,
+                    remoteVersion: { deleted: true, href: change.href, etag },
                 });
                 return;
             }
@@ -565,6 +572,48 @@ class MergePhase {
             throw new AppError('Task not found', 404);
         }
 
+        const remoteDeletionConflict =
+            conflict.conflict_remote_version &&
+            typeof conflict.conflict_remote_version === 'object' &&
+            conflict.conflict_remote_version.deleted === true;
+
+        if (resolution === 'local' && remoteDeletionConflict) {
+            // The explicit operator choice is to keep the locally edited task.
+            // Forget the deleted remote href/etag and leave the state pending so
+            // the push phase recreates the resource from the local version.
+            await SyncStateRepository.createOrUpdate(taskId, calendarId, {
+                etag: '',
+                remote_href: null,
+                sync_status: 'pending',
+                conflict_local_version: null,
+                conflict_remote_version: null,
+                conflict_detected_at: null,
+            });
+
+            logger.logInfo(
+                `Remote-deletion conflict for task ${task.uid} resolved by keeping the local version`
+            );
+
+            return task;
+        }
+
+        if (resolution === 'remote' && remoteDeletionConflict) {
+            // The explicit operator choice accepts the remote deletion: remove
+            // the local task and its sync state, just as the merge phase would
+            // for a non-conflicting 404.
+            await task.destroy();
+            await SyncStateRepository.deleteByTaskAndCalendar(
+                taskId,
+                calendarId
+            );
+
+            logger.logInfo(
+                `Remote-deletion conflict for task ${task.uid} resolved by accepting the remote deletion`
+            );
+
+            return null;
+        }
+
         let taskData;
         if (resolution === 'local') {
             taskData = conflict.conflict_local_version;
@@ -572,6 +621,13 @@ class MergePhase {
             taskData = conflict.conflict_remote_version;
         } else {
             throw new AppError('Invalid resolution strategy', 400);
+        }
+
+        if (!taskData || typeof taskData !== 'object') {
+            throw new AppError(
+                'Stored conflict version is missing for this resolution',
+                409
+            );
         }
 
         await task.update(taskData);

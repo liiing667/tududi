@@ -8,6 +8,10 @@ const { parseVTODOToTask } = require('../icalendar/vtodo-parser');
 const encryptionService = require('../services/encryption-service');
 const { resolveRemoteHref, normalizeHref } = require('../utils/href-utils');
 const { getUserTimezone } = require('../utils/user-timezone');
+const {
+    buildSyncCollectionRequest,
+    createReceipt,
+} = require('./receipt-checkpoint');
 
 class PullPhase {
     async execute(calendar, userId, options = {}) {
@@ -45,10 +49,11 @@ class PullPhase {
         }
 
         try {
-            const changedTasks = await this._fetchChangesFromRemote(
+            const fetchResult = await this._fetchChangesFromRemote(
                 remoteCalendar,
                 calendar
             );
+            const changedTasks = fetchResult.changedTasks;
 
             logger.logInfo(
                 `Pull phase completed: fetched ${changedTasks.length} changed tasks`
@@ -58,6 +63,9 @@ class PullPhase {
                 success: true,
                 changedTasks,
                 fetchedCount: changedTasks.length,
+                receipt: fetchResult.receipt,
+                nextSyncToken: fetchResult.nextSyncToken,
+                remoteCalendarId: remoteCalendar.id,
             };
         } catch (error) {
             logger.logError(
@@ -118,13 +126,21 @@ class PullPhase {
             // east of UTC.
             const userTimezone = await getUserTimezone(calendar.user_id);
 
-            return await this._parseReportResponse(
+            const parseResult = await this._parseReportResponse(
                 response.data,
                 remoteCalendar,
                 calendar,
                 userTimezone,
-                { fullListing: !syncToken }
+                {
+                    fullListing: !syncToken,
+                    requestSyncToken: syncToken || null,
+                    requestXml: reportBody,
+                    requestUrl: calendarUrl,
+                    responseStatusCode: response.status,
+                }
             );
+
+            return parseResult;
         } catch (error) {
             if (error.response?.status === 401) {
                 throw new AppError(
@@ -142,15 +158,7 @@ class PullPhase {
     }
 
     _buildSyncCollectionReport(syncToken) {
-        return `<?xml version="1.0" encoding="utf-8" ?>
-<D:sync-collection xmlns:D="DAV:">
-  <D:sync-token>${syncToken}</D:sync-token>
-  <D:sync-level>1</D:sync-level>
-  <D:prop>
-    <D:getetag/>
-    <D:getcontenttype/>
-  </D:prop>
-</D:sync-collection>`;
+        return buildSyncCollectionRequest(syncToken);
     }
 
     _buildInitialSyncReport() {
@@ -173,7 +181,13 @@ class PullPhase {
         remoteCalendar,
         calendar,
         userTimezone,
-        { fullListing = false } = {}
+        {
+            fullListing = false,
+            requestSyncToken = null,
+            requestXml = null,
+            requestUrl = null,
+            responseStatusCode = 207,
+        } = {}
     ) {
         const parsed = await parseStringPromise(xmlData, {
             explicitArray: false,
@@ -182,6 +196,7 @@ class PullPhase {
 
         const changedTasks = [];
         const listedHrefs = [];
+        const receiptItems = [];
 
         const responses =
             parsed?.multistatus?.response ||
@@ -191,7 +206,8 @@ class PullPhase {
             ? responses
             : [responses];
 
-        for (const response of responseArray) {
+        for (const [index, response] of responseArray.entries()) {
+            const itemId = this._receiptItemId(response?.href, index);
             try {
                 const href = response.href;
 
@@ -240,10 +256,29 @@ class PullPhase {
                     '';
 
                 if (status && status.includes('404')) {
-                    changedTasks.push({
+                    const change = {
                         action: 'delete',
                         href,
                         etag,
+                    };
+                    changedTasks.push(change);
+                    receiptItems.push({
+                        id: itemId,
+                        href,
+                        etag: etag || null,
+                        kind: 'delete',
+                        status: 'accepted',
+                        change,
+                        explanation: {
+                            code: 'REMOTE_DELETION',
+                            message:
+                                'Remote response reports this resource as deleted (404).',
+                        },
+                        remoteVersion: {
+                            deleted: true,
+                            href,
+                            etag: etag || null,
+                        },
                     });
                     continue;
                 }
@@ -257,6 +292,37 @@ class PullPhase {
                     );
                     if (taskData) {
                         changedTasks.push(taskData);
+                        receiptItems.push({
+                            id: itemId,
+                            href,
+                            etag: taskData.etag || etag || null,
+                            kind: 'upsert',
+                            status: 'accepted',
+                            change: taskData,
+                            explanation: {
+                                code: 'TASK_DATA_FETCHED',
+                                message: `Fetched and parsed ${taskData.task?.uid || href}`,
+                            },
+                            remoteVersion: {
+                                etag: taskData.etag || etag || null,
+                                href,
+                            },
+                        });
+                    } else {
+                        receiptItems.push({
+                            id: itemId,
+                            href,
+                            etag: etag || null,
+                            kind: 'upsert',
+                            status: 'failed',
+                            explanation: {
+                                code: 'TASK_FETCH_OR_PARSE_FAILED',
+                                message:
+                                    'Calendar data was absent and the fallback GET/parse failed.',
+                                repairable: true,
+                            },
+                            remoteVersion: { etag: etag || null, href },
+                        });
                     }
                     continue;
                 }
@@ -266,11 +332,45 @@ class PullPhase {
                     userTimezone
                 );
                 if (taskData) {
-                    changedTasks.push({
+                    const change = {
                         action: 'create_or_update',
                         href,
                         etag,
                         task: taskData,
+                    };
+                    changedTasks.push(change);
+                    receiptItems.push({
+                        id: itemId,
+                        href,
+                        etag: etag || null,
+                        kind: 'upsert',
+                        status: 'accepted',
+                        change,
+                        explanation: {
+                            code: 'VTODO_PARSED',
+                            message: `Parsed VTODO ${taskData.uid || 'without UID'}: ${taskData.name || 'unnamed'}`,
+                        },
+                        remoteVersion: {
+                            etag: etag || null,
+                            rawCalendarData: calendarData,
+                        },
+                    });
+                } else {
+                    receiptItems.push({
+                        id: itemId,
+                        href,
+                        etag: etag || null,
+                        kind: 'upsert',
+                        status: 'failed',
+                        explanation: {
+                            code: 'TASK_PARSE_EMPTY',
+                            message: 'VTODO parser returned no task.',
+                            repairable: true,
+                        },
+                        remoteVersion: {
+                            etag: etag || null,
+                            rawCalendarData: calendarData,
+                        },
                     });
                 }
             } catch (error) {
@@ -278,27 +378,84 @@ class PullPhase {
                     `Failed to parse task from remote: ${error.message}`,
                     error
                 );
+                receiptItems.push({
+                    id: itemId,
+                    href: response?.href || null,
+                    etag: null,
+                    kind: 'upsert',
+                    status: 'failed',
+                    explanation: {
+                        code: error.code || 'TASK_PARSE_FAILED',
+                        message: error.message,
+                        repairable: true,
+                    },
+                    remoteVersion: null,
+                });
             }
         }
 
         if (fullListing && parsed?.multistatus) {
-            changedTasks.push(
-                ...(await this._findRemoteDeletions(calendar, listedHrefs))
+            const deletions = await this._findRemoteDeletions(
+                calendar,
+                listedHrefs
             );
+            for (const [index, deletion] of deletions.entries()) {
+                changedTasks.push(deletion);
+                receiptItems.push({
+                    id: `full-delete-${index + 1}-${this._receiptItemId(deletion.href, index)}`,
+                    href: deletion.href,
+                    etag: deletion.etag || null,
+                    kind: 'delete',
+                    status: 'accepted',
+                    change: deletion,
+                    explanation: {
+                        code: 'FULL_LISTING_DELETION',
+                        message:
+                            'Previously synced href is absent from the full remote listing.',
+                    },
+                    remoteVersion: { deleted: true, href: deletion.href },
+                });
+            }
         }
 
         const newSyncToken =
             parsed?.multistatus?.['sync-token'] ||
             parsed?.['sync-collection']?.['sync-token'];
 
-        if (newSyncToken) {
-            await RemoteCalendarRepository.updateServerSyncToken(
-                remoteCalendar.id,
-                newSyncToken
-            );
-        }
+        const receipt = createReceipt({
+            calendarId: calendar.id,
+            remoteCalendarId: remoteCalendar.id,
+            userId: calendar.user_id,
+            requestSyncToken: requestSyncToken,
+            nextSyncToken: newSyncToken || null,
+            requestMethod: 'REPORT',
+            requestUrl,
+            requestXml,
+            rawReport: xmlData,
+            responseStatusCode,
+            items: receiptItems,
+            protocolChecks: {
+                xmlEscaped: true,
+                builder: 'receipt-checkpoint.buildSyncCollectionRequest',
+            },
+        });
 
-        return changedTasks;
+        // The cursor is intentionally not advanced here.  SyncEngine commits it
+        // after merge/checkpoint validation so a retained failed item cannot be
+        // skipped by an already-advanced server cursor.
+        return {
+            changedTasks,
+            receipt,
+            nextSyncToken: newSyncToken || null,
+        };
+    }
+
+    _receiptItemId(href, index) {
+        const basename = String(href || `item-${index + 1}`)
+            .split('/')
+            .pop()
+            .replace(/\.ics$/i, '');
+        return basename || `item-${index + 1}`;
     }
 
     async _fetchTaskData(taskUrl, remoteCalendar, userTimezone) {

@@ -28,6 +28,7 @@ This guide explains how to configure and use CalDAV synchronization in Tududi to
   - [Managing Calendars](#managing-calendars)
   - [Manual Sync](#manual-sync)
   - [Conflict Resolution](#conflict-resolution)
+  - [Reviewable receive checkpoints](#reviewable-receive-checkpoints)
 - [Advanced Topics](#advanced-topics)
   - [Sync Direction](#sync-direction)
   - [Sync Intervals](#sync-intervals)
@@ -813,6 +814,44 @@ If conflict strategy is set to `manual`:
 - Red badge on CalDAV settings tab
 - Conflict count shown on calendar card
 - Task marked with conflict icon (if applicable)
+
+### Reviewable receive checkpoints
+
+A `sync-collection` token is opaque data and may contain XML reserved
+characters such as `&`, `<` and `>`. The sync client now escapes the token when
+building the REPORT body, so a reserved-character cursor cannot produce an
+invalid XML request.
+
+Each report is also reduced to a receipt with per-item explanations, the raw
+report hash, remote ETags/versions and failed/conflicting items. The remote
+cursor is committed only after the pull items and merge actions are healthy.
+If a VTODO cannot be parsed or a merge action fails, the previous cursor stays
+active and the sync result contains
+`checkpoint.status = "awaiting_confirmation"`; the failed item and remote
+version remain available for a corrected retry instead of being skipped because
+the server cursor advanced.
+
+For a remote deletion that conflicts with a local edit and
+`conflict_resolution: "manual"`, the conflict record retains the remote
+deletion marker. Resolving with **Keep Local** preserves the edited task and
+marks it pending push so the remote resource is recreated; resolving with
+**Keep Remote** deletes the local task and its sync state.
+
+A dependency-free, runnable scenario exercises this flow with a
+reserved-character token, a report containing a bad task, preview correction,
+confirmed retry/idempotent replay, a second CalDAV client read and process
+restart recovery:
+
+```bash
+npm run caldav:receipt-demo
+npm run caldav:receipt-test
+```
+
+The scenario and artifacts live under
+`scripts/caldav-receipt-checkpoint/` and
+`artifacts/caldav-receipt-run/`. In a sandbox that blocks loopback sockets,
+`run-demo.sh` automatically uses the in-process HTTP-handler transport; the
+same protocol handlers, CLI commands and verification checks are exercised.
 
 ---
 
