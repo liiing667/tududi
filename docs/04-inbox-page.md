@@ -250,6 +250,7 @@ After parsing, the system creates "cleaned content":
 - Tags, projects, the date or recurrence phrase and a matched person are stripped
 - A word that only introduces the date goes with it: `Pay the bill until next thursday` and `Send report by friday` become `Pay the bill` and `Send report` (`until`, `till`, `by`, `before`, `due`, `due by`, `due on`). A phrase with a time stays in the title, and so does its lead word
 - Cleaned version is used as task name, note title, or project name
+- A `#word` is treated as a tag only when it matches the supported tag grammar (`A-Z`, `a-z`, `0-9`, `_`, `-`). A hash-like word that the parser does not recognize (for example text containing unsupported punctuation or characters outside that grammar) is kept verbatim in the preview and title; it is not silently deleted. The preview can explicitly promote it to a tag
 - Opening an inbox item shows the cleaned text in its edit box. The stripped words are carried: they show as chips (date, tags, project, person, area), count when the item is saved as a task, note or project, and are added back to the end of the first line when the edited text is saved. A chip's × removes that word. Saving the box untouched changes nothing
 
 ---
@@ -306,6 +307,22 @@ The system analyzes your content and suggests what type of item to create:
 ## Converting Inbox Items
 
 Each inbox item can be converted to three types:
+
+### Conversion preview and confirmation
+
+Choosing **Task**, **Note**, or **Project** from an opened item first opens a conversion preview. The preview is the single place to reconcile the source item with what will be published:
+
+- The original inbox text is shown beside the recognized tags, project, date and unrecognized hash-like words.
+- The destination can be changed between Task, Note and Project before publishing.
+- The title, body/notes/description, due date (Task/Project), target project and tag selection are editable.
+- The item's attached files are listed with their current owner and will move to the chosen target after confirmation.
+- Nothing is published until **Confirm conversion & publish** is pressed.
+
+The confirmation creates the Task, Note or Project with the edited plan, then calls the inbox processing step to move attachments and record the resulting target on the original inbox item. A Note receives Markdown links/images for the files that were moved successfully.
+
+If one or more attachment moves fail after the target row was created, the inbox item is **not** marked processed. It remains in the Inbox with `conversion_status: partial` and `conversion_attempts` incremented; the preview stays available with the failed files named. After the filesystem/permission problem is repaired, **Save revisions & retry files** updates the already-created target when needed and retries only the attachments still owned by the inbox item. Successful retries append the remaining Note links exactly once, move the remaining files under the target's attachment permissions, and only then mark the original item processed with `target_type`/`target_uid` and the final attempt count.
+
+Reopening a partially converted item loads the existing Task, Note or Project draft instead of creating another target. For a Note, the editable body is hydrated with the current note content, including links appended by earlier successful moves, so a later retry cannot overwrite or duplicate those links.
 
 ### 1. Convert to Task
 
@@ -387,6 +404,12 @@ Each inbox item can be converted to three types:
    - Converted to task, note, or project
    - Removed from inbox view
    - Stored in database for history (not deleted)
+
+3. **Partially converted** (`conversion_status: partial`, item status still `added`)
+   - The target task, note or project already exists
+   - Some attachments remain in the inbox because their move failed
+   - The conversion preview can retry the remaining files against the same target
+   - After all files move successfully, the item becomes `processed` and the attempt count/history is retained
 
 ### Processing
 

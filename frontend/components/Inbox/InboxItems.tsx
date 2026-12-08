@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Task } from '../../entities/Task';
 import { Project } from '../../entities/Project';
 import { Note } from '../../entities/Note';
+import type { InboxItem } from '../../entities/InboxItem';
 import {
     loadInboxItemsToStore,
     loadMoreInboxItemsToStore,
@@ -12,6 +13,8 @@ import {
     ProcessedInto,
 } from '../../utils/inboxService';
 import InboxItemDetail from './InboxItemDetail';
+import InboxConversionPreview from './InboxConversionPreview';
+import type { InboxConversionKind } from '../../utils/inboxConversion';
 import { useToast } from '../Shared/ToastContext';
 import { useTranslation } from 'react-i18next';
 import { InboxIcon, InformationCircleIcon } from '@heroicons/react/24/outline';
@@ -38,6 +41,7 @@ const InboxItems: React.FC = () => {
     const { t } = useTranslation();
     const { showSuccessToast, showErrorToast } = useToast();
     const [searchParams, setSearchParams] = useSearchParams();
+    const navigate = useNavigate();
 
     const [hasInitialized, setHasInitialized] = useState(false);
 
@@ -59,6 +63,7 @@ const InboxItems: React.FC = () => {
         hasLoaded: tagsHasLoaded,
         isLoading: tagsLoading,
     } = useStore((state) => state.tagsStore);
+    const tags = useStore((state) => state.tagsStore.tags);
 
     const [projects, setProjects] = useState<Project[]>([]);
 
@@ -75,6 +80,10 @@ const InboxItems: React.FC = () => {
     const [currentConversionItemUid, setCurrentConversionItemUid] = useState<
         string | null
     >(null);
+    const [conversionRequest, setConversionRequest] = useState<{
+        item: InboxItem;
+        kind: InboxConversionKind;
+    } | null>(null);
 
     useEffect(() => {
         const urlPageSize = searchParams.get('loaded');
@@ -386,7 +395,8 @@ const InboxItems: React.FC = () => {
             const updatedProjects = await fetchProjects();
             setProjects(updatedProjects);
 
-            const { setProjects: setGlobalProjects } = useStore.getState().projectsStore;
+            const { setProjects: setGlobalProjects } =
+                useStore.getState().projectsStore;
             setGlobalProjects(updatedProjects);
 
             if (currentConversionItemUid !== null) {
@@ -477,6 +487,19 @@ const InboxItems: React.FC = () => {
         }
     };
 
+    const handleOpenConvertedTarget = (target: {
+        kind: 'task' | 'note' | 'project';
+        uid: string;
+    }) => {
+        if (target.kind === 'note') {
+            navigate(`/notes/${target.uid}`);
+        } else if (target.kind === 'task') {
+            openTaskPanel(target.uid);
+        } else {
+            navigate(`/project/${target.uid}`);
+        }
+    };
+
     if (isLoading && inboxItems.length === 0) {
         return <LoadingScreen />;
     }
@@ -519,7 +542,9 @@ const InboxItems: React.FC = () => {
                 {/* ── Info banner ──────────────────────────────────────────── */}
                 <div
                     className={`transition-all duration-300 ease-in-out overflow-hidden ${
-                        isInfoExpanded ? 'max-h-48 opacity-100 mb-5' : 'max-h-0 opacity-0 mb-0'
+                        isInfoExpanded
+                            ? 'max-h-48 opacity-100 mb-5'
+                            : 'max-h-0 opacity-0 mb-0'
                     }`}
                 >
                     <div className="flex gap-3 px-4 py-3.5 bg-blue-50/60 dark:bg-blue-900/10 rounded-xl border border-blue-100 dark:border-blue-800/20">
@@ -529,10 +554,18 @@ const InboxItems: React.FC = () => {
                                 'inbox.infoShort',
                                 'Inbox is where uncategorized thoughts land — jot things down, sort them later.'
                             )}{' '}
-                            <span className="text-blue-600 dark:text-blue-400 font-semibold">#tag</span>
-                            {' '}{t('inbox.shortcutTag', 'to label with a tag')},{' '}
-                            <span className="text-green-700 dark:text-green-400 font-semibold">+Project</span>
-                            {' '}{t('inbox.shortcutProject', 'to assign to a project')}.
+                            <span className="text-blue-600 dark:text-blue-400 font-semibold">
+                                #tag
+                            </span>{' '}
+                            {t('inbox.shortcutTag', 'to label with a tag')},{' '}
+                            <span className="text-green-700 dark:text-green-400 font-semibold">
+                                +Project
+                            </span>{' '}
+                            {t(
+                                'inbox.shortcutProject',
+                                'to assign to a project'
+                            )}
+                            .
                         </div>
                     </div>
                 </div>
@@ -565,7 +598,9 @@ const InboxItems: React.FC = () => {
                                     setInboxListExpanded((prev) => {
                                         const next = !prev;
                                         updateUiSettings({
-                                            inbox: { recentlyCapturedExpanded: next },
+                                            inbox: {
+                                                recentlyCapturedExpanded: next,
+                                            },
                                         }).catch(() => {});
                                         return next;
                                     })
@@ -573,7 +608,10 @@ const InboxItems: React.FC = () => {
                                 className="flex items-center gap-2.5 w-full px-4 py-2.5 rounded-lg text-left hover:bg-gray-100/60 dark:hover:bg-white/[0.04] transition-colors"
                             >
                                 <span className="text-[10.5px] font-semibold uppercase tracking-widest text-gray-400 dark:text-gray-500">
-                                    {t('inbox.recentlyCaptured', 'Recently captured')}
+                                    {t(
+                                        'inbox.recentlyCaptured',
+                                        'Recently captured'
+                                    )}
                                 </span>
                                 <span className="text-[11px] text-gray-400 dark:text-gray-500">
                                     {inboxItems.length}
@@ -582,7 +620,9 @@ const InboxItems: React.FC = () => {
                                 <span className="flex-1" />
 
                                 <svg
-                                    className={`w-3 h-3 text-gray-400 dark:text-gray-500 transition-transform duration-150 ${inboxListExpanded ? 'rotate-90' : ''}`}
+                                    className={`w-3 h-3 text-gray-400 dark:text-gray-500 transition-transform duration-150 ${
+                                        inboxListExpanded ? 'rotate-90' : ''
+                                    }`}
                                     fill="none"
                                     viewBox="0 0 24 24"
                                     stroke="currentColor"
@@ -610,11 +650,28 @@ const InboxItems: React.FC = () => {
                                                 item={item}
                                                 onDelete={handleDeleteItem}
                                                 onUpdate={handleUpdateItem}
-                                                openTaskModal={handleOpenTaskModal}
-                                                openProjectModal={handleOpenProjectModal}
-                                                openNoteModal={handleOpenNoteModal}
+                                                openTaskModal={
+                                                    handleOpenTaskModal
+                                                }
+                                                openProjectModal={
+                                                    handleOpenProjectModal
+                                                }
+                                                openNoteModal={
+                                                    handleOpenNoteModal
+                                                }
                                                 projects={projects}
-                                                isNew={item.uid === lastAddedUid}
+                                                isNew={
+                                                    item.uid === lastAddedUid
+                                                }
+                                                onRequestConversion={(
+                                                    requestedItem,
+                                                    kind
+                                                ) =>
+                                                    setConversionRequest({
+                                                        item: requestedItem,
+                                                        kind,
+                                                    })
+                                                }
                                                 onEditingChange={(editing) =>
                                                     setOpenItemUid((prev) =>
                                                         editing
@@ -640,16 +697,38 @@ const InboxItems: React.FC = () => {
                                             >
                                                 {isLoading ? (
                                                     <>
-                                                        <svg className="animate-spin h-3.5 w-3.5" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-                                                            <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                                                            <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
+                                                        <svg
+                                                            className="animate-spin h-3.5 w-3.5"
+                                                            xmlns="http://www.w3.org/2000/svg"
+                                                            fill="none"
+                                                            viewBox="0 0 24 24"
+                                                        >
+                                                            <circle
+                                                                className="opacity-25"
+                                                                cx="12"
+                                                                cy="12"
+                                                                r="10"
+                                                                stroke="currentColor"
+                                                                strokeWidth="4"
+                                                            />
+                                                            <path
+                                                                className="opacity-75"
+                                                                fill="currentColor"
+                                                                d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
+                                                            />
                                                         </svg>
-                                                        {t('inbox.loading', 'Loading…')}
+                                                        {t(
+                                                            'inbox.loading',
+                                                            'Loading…'
+                                                        )}
                                                     </>
                                                 ) : (
                                                     <>
                                                         <InboxIcon className="h-3.5 w-3.5" />
-                                                        {t('inbox.loadMore', 'Load more')}
+                                                        {t(
+                                                            'inbox.loadMore',
+                                                            'Load more'
+                                                        )}
                                                     </>
                                                 )}
                                             </button>
@@ -661,7 +740,10 @@ const InboxItems: React.FC = () => {
                                         {t(
                                             'inbox.showingItems',
                                             'Showing {{current}} of {{total}} items',
-                                            { current: inboxItems.length, total: pagination.total }
+                                            {
+                                                current: inboxItems.length,
+                                                total: pagination.total,
+                                            }
                                         )}
                                     </div>
                                 </div>
@@ -722,6 +804,24 @@ const InboxItems: React.FC = () => {
                         return null;
                     }
                 })()}
+
+                {conversionRequest && (
+                    <InboxConversionPreview
+                        key={`${
+                            conversionRequest.item.uid ||
+                            conversionRequest.item.id
+                        }-${conversionRequest.kind}`}
+                        item={conversionRequest.item}
+                        initialKind={conversionRequest.kind}
+                        projects={Array.isArray(projects) ? projects : []}
+                        availableTags={tags || []}
+                        onClose={() => setConversionRequest(null)}
+                        onOpenTarget={(target) => {
+                            setConversionRequest(null);
+                            handleOpenConvertedTarget(target);
+                        }}
+                    />
+                )}
             </div>
         </div>
     );

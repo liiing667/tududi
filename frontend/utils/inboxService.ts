@@ -189,10 +189,34 @@ export const updateInboxItem = async (
 export type ProcessedInto =
     { task_uid: string } | { project_uid: string } | { note_uid: string };
 
+export interface InboxAttachmentMoveFailure {
+    uid: string;
+    original_filename: string;
+    stored_filename?: string;
+    code?: string;
+    error?: string;
+}
+
+export interface InboxConversionResult {
+    status?: 'partial' | 'completed' | string | null;
+    attempts?: number;
+    target_type?: 'task' | 'note' | 'project' | string | null;
+    target_uid?: string | null;
+    last_error?: string | null;
+    move?: {
+        moved?: InboxAttachment[];
+        failed?: InboxAttachmentMoveFailure[];
+    };
+}
+
+export type ProcessInboxItemResult = InboxItem & {
+    conversion?: InboxConversionResult;
+};
+
 export const processInboxItem = async (
     itemUid: string,
     into?: ProcessedInto
-): Promise<InboxItem> => {
+): Promise<ProcessInboxItemResult> => {
     const response = await fetch(getApiPath(`inbox/${itemUid}/process`), {
         method: 'PATCH',
         credentials: 'include',
@@ -359,12 +383,19 @@ export const updateInboxItemWithStore = async (
 export const processInboxItemWithStore = async (
     itemUid: string,
     into?: ProcessedInto
-): Promise<InboxItem> => {
+): Promise<ProcessInboxItemResult> => {
     const inboxStore = useStore.getState().inboxStore;
 
     try {
         const processedItem = await processInboxItem(itemUid, into);
-        inboxStore.removeInboxItemByUid(itemUid);
+        if (processedItem.status === 'processed') {
+            inboxStore.removeInboxItemByUid(itemUid);
+        } else {
+            // A partial attachment move keeps the original item active with
+            // the files that could not move. Update the cache so the preview
+            // and inbox list read the same remaining attachments.
+            inboxStore.updateInboxItem(processedItem);
+        }
         return processedItem;
     } catch (error) {
         console.error('Failed to process inbox item:', error);

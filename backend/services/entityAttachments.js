@@ -164,25 +164,43 @@ function createAttachmentStore({ model, ownerKey, dir, prefix }) {
         },
 
         // Moves every file to another owner, which may be of another kind
-        // (an inbox item's files onto the task it became). Files the target
-        // has no room for stay where they are rather than being thrown away.
+        // (an inbox item's files onto the task it became). Failures are
+        // collected instead of being hidden: callers must leave the source
+        // item active and let the user retry the remaining files. Files the
+        // target has no room for also stay where they are.
         async moveAll(fromOwnerId, target, targetOwnerId) {
             const rows = await findAll(fromOwnerId);
-            if (rows.length === 0) return [];
+            if (rows.length === 0) return { moved: [], failed: [] };
 
             const targetDir = path.join(uploadPath(), target.dir);
             await fs.promises.mkdir(targetDir, { recursive: true });
             let room = MAX_ATTACHMENTS - (await target.count(targetOwnerId));
             const moved = [];
+            const failed = [];
 
             for (const row of rows) {
-                if (room <= 0) break;
+                if (room <= 0) {
+                    failed.push({
+                        uid: row.uid,
+                        original_filename: row.original_filename,
+                        code: 'TARGET_LIMIT',
+                        error: `Target already has ${MAX_ATTACHMENTS} attachments`,
+                    });
+                    continue;
+                }
                 const from = path.join(uploadPath(), row.file_path);
                 const to = path.join(targetDir, row.stored_filename);
                 try {
                     await fs.promises.rename(from, to);
                 } catch (error) {
                     logError('Could not move attachment file:', error);
+                    failed.push({
+                        uid: row.uid,
+                        original_filename: row.original_filename,
+                        stored_filename: row.stored_filename,
+                        code: error.code || 'MOVE_FAILED',
+                        error: error.message,
+                    });
                     continue;
                 }
                 try {
@@ -211,7 +229,7 @@ function createAttachmentStore({ model, ownerKey, dir, prefix }) {
                 }
                 room -= 1;
             }
-            return moved;
+            return { moved, failed };
         },
 
         createRow(data, transaction) {
@@ -275,7 +293,9 @@ function uploadSingleFile(store) {
                     Date.now() + '-' + crypto.randomBytes(12).toString('hex');
                 cb(
                     null,
-                    `${store.prefix}-${suffix}${getExtensionFromMimeType(file.mimetype)}`
+                    `${store.prefix}-${suffix}${getExtensionFromMimeType(
+                        file.mimetype
+                    )}`
                 );
             },
         }),

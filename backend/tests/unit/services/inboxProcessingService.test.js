@@ -1,6 +1,7 @@
 const {
     processInboxItem,
     containsUrl,
+    cleanTextFromTagsAndProjects,
 } = require('../../../modules/inbox/inboxProcessingService');
 
 describe('inboxProcessingService', () => {
@@ -119,6 +120,24 @@ describe('inboxProcessingService', () => {
 
         it('should return false for non-URL text', () => {
             expect(containsUrl('just some text')).toBe(false);
+        });
+    });
+
+    describe('unrecognized hash-like words', () => {
+        it('keeps unsupported hash words in cleaned text while removing valid tags', () => {
+            const content = '整理客户材料 #known-tag #待确认井号词';
+            const result = processInboxItem(content, { parseDates: false });
+
+            expect(result.parsed_tags).toEqual(['known-tag']);
+            expect(result.cleaned_content).toContain('整理客户材料');
+            expect(result.cleaned_content).toContain('#待确认井号词');
+            expect(result.cleaned_content).not.toContain('#known-tag');
+        });
+
+        it('keeps a hash token with punctuation when it is not a valid tag', () => {
+            expect(
+                cleanTextFromTagsAndProjects('Review #review #draft! today')
+            ).toBe('Review #draft! today');
         });
     });
 });

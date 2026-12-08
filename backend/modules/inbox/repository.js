@@ -16,6 +16,12 @@ const PUBLIC_ATTRIBUTES = [
     'source',
     'created_at',
     'updated_at',
+    'conversion_status',
+    'target_type',
+    'target_uid',
+    'conversion_attempts',
+    'last_conversion_error',
+    'conversion_history',
 ];
 
 class InboxRepository extends BaseRepository {
@@ -80,6 +86,52 @@ class InboxRepository extends BaseRepository {
 
     async markProcessed(item) {
         await item.update({ status: 'processed' });
+        return item;
+    }
+
+    async recordConversionResult(
+        item,
+        { target = null, move = { moved: [], failed: [] }, error = null } = {}
+    ) {
+        const failed = move.failed || [];
+        const partial = failed.length > 0 || Boolean(error);
+        const history = Array.isArray(item.conversion_history)
+            ? item.conversion_history
+            : [];
+        const event = {
+            at: new Date().toISOString(),
+            attempt: (item.conversion_attempts || 0) + 1,
+            target_type: target?.kind || item.target_type || null,
+            target_uid: target?.uid || item.target_uid || null,
+            moved_count: (move.moved || []).length,
+            failed_count: failed.length,
+            failed: failed.map(
+                ({ uid, original_filename, code, error: message }) => ({
+                    uid,
+                    original_filename,
+                    code,
+                    error: message,
+                })
+            ),
+            error: error ? String(error.message || error) : null,
+        };
+
+        await item.update({
+            conversion_attempts: event.attempt,
+            conversion_status: partial ? 'partial' : 'completed',
+            target_type: event.target_type,
+            target_uid: event.target_uid,
+            last_conversion_error: partial
+                ? error?.message ||
+                  (failed[0]?.error
+                      ? `${failed[0].original_filename}: ${failed[0].error}`
+                      : 'Attachment move failed')
+                : null,
+            conversion_history: [...history, event].slice(-20),
+            // Only the fully successful path retires the inbox item. A partial
+            // move stays in the active list so the remaining files are visible.
+            status: partial ? item.status || 'added' : 'processed',
+        });
         return item;
     }
 

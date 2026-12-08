@@ -10,4 +10,10 @@ export interface InboxItem {
     created_at?: string;
     updated_at?: string;
     attachments?: InboxAttachment[];
+    conversion_status?: 'partial' | 'completed' | string | null;
+    target_type?: 'task' | 'note' | 'project' | string | null;
+    target_uid?: string | null;
+    conversion_attempts?: number;
+    last_conversion_error?: string | null;
+    conversion_history?: unknown[];
 }

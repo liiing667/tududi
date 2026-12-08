@@ -139,6 +139,7 @@ class InboxService {
             throw new NotFoundError('Inbox item not found.');
         }
 
+        let move = { moved: [], failed: [] };
         if (target) {
             validateUid(target.uid);
             const row = await attachments.findWritableTarget(
@@ -146,12 +147,26 @@ class InboxService {
                 target.kind,
                 target.uid
             );
-            await attachments.moveToTarget(item, target.kind, row);
+            move = await attachments.moveToTarget(item, target.kind, row);
         }
 
-        await inboxRepository.markProcessed(item);
+        await inboxRepository.recordConversionResult(item, { target, move });
 
-        return _.pick(item, PUBLIC_ATTRIBUTES);
+        return {
+            ..._.pick(item, PUBLIC_ATTRIBUTES),
+            attachments: await attachments.listForItem(item),
+            conversion: {
+                status: item.conversion_status,
+                attempts: item.conversion_attempts,
+                target_type: item.target_type,
+                target_uid: item.target_uid,
+                last_error: item.last_conversion_error,
+                move: {
+                    moved: move.moved,
+                    failed: move.failed,
+                },
+            },
+        };
     }
 
     async analyzeText(

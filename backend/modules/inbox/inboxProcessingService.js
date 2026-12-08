@@ -220,8 +220,19 @@ const parseProjectRefs = (text) => {
     return matches;
 };
 
+const RECOGNIZED_HASHTAG_TOKEN = /^#[A-Za-z0-9_-]+$/;
+
 /**
- * Clean text by removing tags and project references (consecutive groups anywhere)
+ * A token is a tag only when it matches the supported hashtag grammar.
+ * Hash-like words that the parser does not recognize (for example text with
+ * unsupported characters) are ordinary title text and must survive cleaning.
+ */
+const isRecognizedHashtagToken = (token) =>
+    RECOGNIZED_HASHTAG_TOKEN.test(token);
+
+/**
+ * Clean text by removing recognized tags and project references. Hash-like
+ * tokens that were not parsed as tags are kept verbatim.
  * @param {string} text - Text to clean
  * @returns {string} Cleaned text
  */
@@ -232,18 +243,18 @@ const cleanTextFromTagsAndProjects = (text) => {
 
     let i = 0;
     while (i < tokens.length) {
-        // Check if current token starts a tag/project group
-        if (tokens[i].startsWith('#') || tokens[i].startsWith('+')) {
-            // Skip this entire consecutive group
-            while (
-                i < tokens.length &&
-                (tokens[i].startsWith('#') || tokens[i].startsWith('+'))
-            ) {
-                i++;
-            }
+        const token = tokens[i];
+        const isRecognizedTag =
+            token.startsWith('#') && isRecognizedHashtagToken(token);
+        // Every +reference is parsed as a project (unknown names are created
+        // on conversion), including quoted names kept as one token.
+        const isProjectReference = token.startsWith('+');
+
+        if (isRecognizedTag || isProjectReference) {
+            i++;
         } else {
-            // Keep regular tokens
-            cleanedTokens.push(tokens[i]);
+            // Keep regular text and unrecognized hash-like words.
+            cleanedTokens.push(token);
             i++;
         }
     }
@@ -436,6 +447,7 @@ module.exports = {
     parseProjectRefs,
     parseAreaRefs,
     cleanTextFromTagsAndProjects,
+    isRecognizedHashtagToken,
     tokenizeText,
 
     // Suggestion generation

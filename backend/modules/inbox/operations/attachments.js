@@ -36,10 +36,12 @@ async function findWritableTarget(userId, kind, uid) {
     return row;
 }
 
-// Moves the item's files onto what it became. A note also gets them in its
-// text, as inline images or links, since a note shows files by linking them.
+// Moves the item's files onto what it became. A note also gets the files that
+// were moved successfully in its text, as inline images or links, since a
+// note shows files by linking them. Failed files remain on the inbox item;
+// retrying only processes those still represented by inbox attachment rows.
 async function moveToTarget(item, kind, row) {
-    const moved = await inboxAttachments.moveAll(
+    const { moved, failed } = await inboxAttachments.moveAll(
         item.id,
         TARGETS[kind].store,
         row.id
@@ -49,7 +51,7 @@ async function moveToTarget(item, kind, row) {
         const content = row.content ? `${row.content}\n\n${links}` : links;
         await row.update({ content });
     }
-    return moved;
+    return { moved, failed };
 }
 
 module.exports = {

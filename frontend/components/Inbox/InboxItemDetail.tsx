@@ -7,28 +7,13 @@ import { Project } from '../../entities/Project';
 import { Note } from '../../entities/Note';
 import ConfirmDialog from '../Shared/ConfirmDialog';
 import InboxItemAttachments from './InboxItemAttachments';
-import { useStore } from '../../store/useStore';
-import {
-    focusAreaIdForTask,
-    getFocus,
-    mergeFocusTags,
-} from '../../utils/focus';
 import QuickCaptureInput, {
-    InboxComposerFooterContext,
     QuickCaptureInputHandle,
 } from './QuickCaptureInput';
-import {
-    analyzeInboxText,
-    applyAnalysisToTask,
-    ensureAnalysisArea,
-    InboxAnalysis,
-} from '../../utils/inboxService';
+import type { InboxConversionKind } from '../../utils/inboxConversion';
+import { analyzeInboxText } from '../../utils/inboxService';
 import { carriedTokens, withCarried } from '../../utils/carriedTokens';
-import {
-    QUOTED_NAME_NONEMPTY,
-    readTokenName,
-    tokenizeInboxText,
-} from '../../utils/inboxTokens';
+import { QUOTED_NAME_NONEMPTY, readTokenName } from '../../utils/inboxTokens';
 
 interface InboxItemDetailProps {
     item: InboxItem;
@@ -40,6 +25,7 @@ interface InboxItemDetailProps {
     projects: Project[];
     isNew?: boolean;
     onEditingChange?: (editing: boolean) => void;
+    onRequestConversion?: (item: InboxItem, kind: InboxConversionKind) => void;
 }
 
 const InboxItemDetail: React.FC<InboxItemDetailProps> = ({
@@ -52,13 +38,10 @@ const InboxItemDetail: React.FC<InboxItemDetailProps> = ({
     projects,
     isNew = false,
     onEditingChange,
+    onRequestConversion,
 }) => {
     const { t } = useTranslation();
-    const {
-        tagsStore: { tags },
-    } = useStore();
     const [showConfirmDialog, setShowConfirmDialog] = useState(false);
-    const [loading, setLoading] = useState(false);
     const [isEditing, setIsEditing] = useState(false);
     // The edit box opens with the cleaned title (tokens like #tag, ~area,
     // dates and @person removed). Null until the analysis returns. The
@@ -130,91 +113,6 @@ const InboxItemDetail: React.FC<InboxItemDetailProps> = ({
             document.removeEventListener('keydown', handleKeyDown);
         };
     }, [isEditing]);
-
-    // ── Parsing helpers ───────────────────────────────────────────────────────
-
-    const parseHashtags = (text: string): string[] => {
-        const words = text.trim().split(/\s+/);
-        const matches: string[] = [];
-        let i = 0;
-        while (i < words.length) {
-            if (words[i].startsWith('#') || words[i].startsWith('+')) {
-                let groupEnd = i;
-                while (
-                    groupEnd < words.length &&
-                    (words[groupEnd].startsWith('#') ||
-                        words[groupEnd].startsWith('+'))
-                )
-                    groupEnd++;
-                for (let j = i; j < groupEnd; j++) {
-                    if (words[j].startsWith('#')) {
-                        const tagName = words[j].substring(1);
-                        if (
-                            tagName &&
-                            /^[a-zA-Z0-9_-]+$/.test(tagName) &&
-                            !matches.includes(tagName)
-                        )
-                            matches.push(tagName);
-                    }
-                }
-                i = groupEnd;
-            } else {
-                i++;
-            }
-        }
-        return matches;
-    };
-
-    const parseProjectRefs = (text: string): string[] => {
-        const tokens = tokenizeInboxText(text.trim());
-        const matches: string[] = [];
-        let i = 0;
-        while (i < tokens.length) {
-            if (tokens[i].startsWith('#') || tokens[i].startsWith('+')) {
-                let groupEnd = i;
-                while (
-                    groupEnd < tokens.length &&
-                    (tokens[groupEnd].startsWith('#') ||
-                        tokens[groupEnd].startsWith('+'))
-                )
-                    groupEnd++;
-                for (let j = i; j < groupEnd; j++) {
-                    if (tokens[j].startsWith('+')) {
-                        const projectName = readTokenName(
-                            tokens[j].substring(1)
-                        );
-                        if (projectName && !matches.includes(projectName)) {
-                            matches.push(projectName);
-                            return matches;
-                        }
-                    }
-                }
-                i = groupEnd;
-            } else {
-                i++;
-            }
-        }
-        return matches;
-    };
-
-    const cleanTextFromTagsAndProjects = (text: string): string => {
-        const tokens = tokenizeInboxText(text.trim());
-        const cleanedTokens: string[] = [];
-        let i = 0;
-        while (i < tokens.length) {
-            if (tokens[i].startsWith('#') || tokens[i].startsWith('+')) {
-                while (
-                    i < tokens.length &&
-                    (tokens[i].startsWith('#') || tokens[i].startsWith('+'))
-                )
-                    i++;
-            } else {
-                cleanedTokens.push(tokens[i]);
-                i++;
-            }
-        }
-        return cleanedTokens.join(' ').trim();
-    };
 
     // Remove a raw token (e.g. "#tag" or "+project") from the item text and save
     const removeTokenFromText = async (raw: string) => {
@@ -367,184 +265,6 @@ const InboxItemDetail: React.FC<InboxItemDetailProps> = ({
         return nodes.length > 0 ? nodes : firstLine;
     };
 
-    // ── Conversion helpers ────────────────────────────────────────────────────
-
-    const buildConversionPayload = (
-        textOverride?: string,
-        hashtagOverride?: string[],
-        projectRefsOverride?: string[],
-        cleanedOverride?: string
-    ) => {
-        const sourceText = textOverride ?? baseContent;
-        const sourceHashtags = hashtagOverride ?? parseHashtags(sourceText);
-        const sourceProjectRefs =
-            projectRefsOverride ?? parseProjectRefs(sourceText);
-        const cleaned =
-            cleanedOverride ??
-            cleanTextFromTagsAndProjects(sourceText) ??
-            sourceText;
-
-        const tagObjects = sourceHashtags.map((hashtagName) => {
-            const existingTag = tags.find(
-                (tag) => tag.name.toLowerCase() === hashtagName.toLowerCase()
-            );
-            return existingTag || { name: hashtagName };
-        });
-
-        let projectUid: string | undefined;
-        if (sourceProjectRefs.length > 0) {
-            const matchingProject = projects.find(
-                (p) =>
-                    p.name.toLowerCase() === sourceProjectRefs[0].toLowerCase()
-            );
-            if (matchingProject) projectUid = matchingProject.uid;
-        }
-        // The Focus project fills in when the text names none
-        if (!projectUid && getFocus()?.project_uid) {
-            projectUid = getFocus()?.project_uid ?? undefined;
-        }
-
-        return {
-            sourceText,
-            cleanedContent: cleaned,
-            tagObjects,
-            projectUid,
-            projectRefsList: sourceProjectRefs,
-            hashtagsList: sourceHashtags,
-        };
-    };
-
-    const handleConvertToTask = async (
-        context?: InboxComposerFooterContext
-    ) => {
-        const payload = buildConversionPayload(
-            context?.text,
-            context?.hashtags,
-            context?.projectRefs,
-            context?.cleanedText
-        );
-        // Re-analyze against the capture time so "tomorrow" means the day
-        // after the item was added. A date dismissed in the composer stays
-        // dismissed: its live analysis then has no date.
-        let analysis: InboxAnalysis | null = null;
-        try {
-            analysis = await analyzeInboxText(payload.sourceText, {
-                referenceDate: item.created_at,
-                parseDates: context?.analysis
-                    ? !!context.analysis.parsed_due_date
-                    : true,
-            });
-            analysis = await ensureAnalysisArea(analysis);
-        } catch (error) {
-            console.error('Failed to analyze inbox item:', error);
-        }
-        // A ~area in the text means the task is not for the Focus, so the
-        // Focus project is dropped unless the text named a project itself.
-        const projectUid =
-            analysis?.parsed_area && payload.projectRefsList.length === 0
-                ? undefined
-                : payload.projectUid;
-        const newTask: Task = applyAnalysisToTask(
-            {
-                name:
-                    analysis?.cleaned_content ||
-                    payload.cleanedContent ||
-                    displayText,
-                status: 'not_started',
-                priority: null,
-                tags: mergeFocusTags(
-                    payload.tagObjects.map((tag) => tag.name),
-                    getFocus()
-                ).map(
-                    (name) =>
-                        payload.tagObjects.find((tag) => tag.name === name) ??
-                        tags.find(
-                            (tag) =>
-                                tag.name.toLowerCase() === name.toLowerCase()
-                        ) ?? { name }
-                ),
-                project_uid: projectUid,
-                area_id: focusAreaIdForTask(
-                    getFocus(),
-                    projectUid,
-                    useStore.getState().areasStore?.areas ?? []
-                ),
-                completed_at: null,
-            },
-            analysis
-        );
-        void openTaskModal(newTask, item.uid);
-    };
-
-    const handleConvertToProject = (context?: InboxComposerFooterContext) => {
-        const payload = buildConversionPayload(
-            context?.text,
-            context?.hashtags,
-            context?.projectRefs,
-            context?.cleanedText
-        );
-        const newProject: Project = {
-            name: payload.cleanedContent || displayText,
-            description: '',
-            status: 'planned',
-            tags: payload.tagObjects,
-        };
-        openProjectModal(newProject, item.uid);
-    };
-
-    const handleConvertToNote = async (
-        context?: InboxComposerFooterContext
-    ) => {
-        const sourceText = context?.text ?? baseContent;
-        let title = sourceText.split('\n')[0] || sourceText.substring(0, 50);
-        let isBookmark = false;
-
-        try {
-            const { isUrl: detectUrl, extractUrlTitle } =
-                await import('../../utils/urlService');
-            if (detectUrl(sourceText.trim())) {
-                setLoading(true);
-                try {
-                    const result = (await Promise.race([
-                        extractUrlTitle(sourceText.trim()),
-                        new Promise((_, reject) =>
-                            setTimeout(() => reject(new Error('Timeout')), 3000)
-                        ),
-                    ])) as any;
-                    if (result?.title) {
-                        title = result.title;
-                        isBookmark = true;
-                    }
-                } catch {
-                    isBookmark = true;
-                } finally {
-                    setLoading(false);
-                }
-            }
-        } catch {
-            setLoading(false);
-        }
-
-        const payload = buildConversionPayload(
-            context?.text,
-            context?.hashtags,
-            context?.projectRefs,
-            context?.cleanedText
-        );
-        const bookmarkTag = isBookmark ? [{ name: 'bookmark' }] : [];
-        const tagObjects = [...payload.tagObjects, ...bookmarkTag];
-        const finalTitle =
-            title === sourceText ? payload.cleanedContent || sourceText : title;
-
-        const newNote: Note = {
-            title: finalTitle,
-            content: payload.cleanedContent || sourceText,
-            tags: tagObjects,
-            project_uid: payload.projectUid,
-        };
-        openNoteModal(newNote, item.uid);
-    };
-
     const handleSubmitEdit = async (text: string) => {
         if (!onUpdate || item.uid === undefined) return;
         // An untouched box saves nothing, so the stored text keeps its
@@ -569,7 +289,7 @@ const InboxItemDetail: React.FC<InboxItemDetailProps> = ({
 
     // ── Edit-mode footer ──────────────────────────────────────────────────────
 
-    const renderComposerFooter = (context: InboxComposerFooterContext) => (
+    const renderComposerFooter = () => (
         <>
             {item.uid && item.attachments && (
                 <InboxItemAttachments
@@ -579,29 +299,29 @@ const InboxItemDetail: React.FC<InboxItemDetailProps> = ({
             )}
             <div className="mt-2 flex items-center justify-between gap-2 flex-wrap h-5">
                 <div className="flex items-center gap-3.5">
-                    {loading && (
-                        <div className="h-3.5 w-3.5 border-2 border-gray-300 border-t-blue-500 rounded-full animate-spin" />
-                    )}
                     <span className="text-[11px] text-gray-400 dark:text-gray-500">
                         {t('inbox.saveAs', 'Save as')}
                     </span>
                     <button
                         type="button"
-                        onClick={() => void handleConvertToTask(context)}
+                        data-testid="inbox-convert-task"
+                        onClick={() => onRequestConversion?.(item, 'task')}
                         className="text-[12px] text-blue-600 dark:text-blue-400 hover:underline transition-colors focus:outline-none"
                     >
                         {t('inbox.createTask', 'Task')}
                     </button>
                     <button
                         type="button"
-                        onClick={() => void handleConvertToNote(context)}
+                        data-testid="inbox-convert-note"
+                        onClick={() => onRequestConversion?.(item, 'note')}
                         className="text-[12px] text-purple-600 dark:text-purple-400 hover:underline transition-colors focus:outline-none"
                     >
                         {t('inbox.createNote', 'Note')}
                     </button>
                     <button
                         type="button"
-                        onClick={() => handleConvertToProject(context)}
+                        data-testid="inbox-convert-project"
+                        onClick={() => onRequestConversion?.(item, 'project')}
                         className="text-[12px] text-green-600 dark:text-green-400 hover:underline transition-colors focus:outline-none"
                     >
                         {t('inbox.createProject', 'Project')}
@@ -644,7 +364,9 @@ const InboxItemDetail: React.FC<InboxItemDetailProps> = ({
             ) : (
                 /* ── Flat row (no card, no shadow) ─────────────────────────── */
                 <div
-                    className={`group flex items-start gap-2.5 px-4 py-3 cursor-pointer${isNew ? ' animate-inbox-row-in' : ''}`}
+                    className={`group flex items-start gap-2.5 px-4 py-3 cursor-pointer${
+                        isNew ? ' animate-inbox-row-in' : ''
+                    }`}
                     onClick={startEditing}
                     role="button"
                     tabIndex={0}
